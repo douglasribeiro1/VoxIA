@@ -1,16 +1,22 @@
 import Foundation
 
 public class AppPathService {
+    /// Modo portátil: pasta "data" (ou portable.txt) ao lado do VoxIA.app. Os dados, inclusive a chave,
+    /// ficam nessa pasta e vão junto se ela for copiada ou aberta em outro Mac.
+    public static var isPortableMode: Bool {
+        let fileManager = FileManager.default
+        let appDir = Bundle.main.bundleURL.deletingLastPathComponent()
+        return fileManager.fileExists(atPath: appDir.appendingPathComponent("data").path)
+            || fileManager.fileExists(atPath: appDir.appendingPathComponent("portable.txt").path)
+    }
+
     public static var dataDirectory: URL {
         let fileManager = FileManager.default
         let homeDir = fileManager.homeDirectoryForCurrentUser
         
         // Check for portable mode directory (./data alongside executable)
-        let appDir = Bundle.main.bundleURL.deletingLastPathComponent()
-        let portableDir = appDir.appendingPathComponent("data")
-        let portableMarker = appDir.appendingPathComponent("portable.txt")
-        
-        if fileManager.fileExists(atPath: portableDir.path) || fileManager.fileExists(atPath: portableMarker.path) {
+        if isPortableMode {
+            let portableDir = Bundle.main.bundleURL.deletingLastPathComponent().appendingPathComponent("data")
             EnsureDirectory(portableDir)
             return portableDir
         }

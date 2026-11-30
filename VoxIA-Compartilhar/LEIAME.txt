@@ -34,8 +34,9 @@ PASSO 3 - USAR
 PRIVACIDADE
 - Modo portátil: histórico, dicionário e chave ficam na subpasta "data" desta
   pasta. Cada pessoa usa a sua própria cópia e chave; não compartilhe a pasta "data".
-- A chave e o histórico ficam protegidos pelo Windows: só abrem neste computador,
-  com o seu usuário. Se copiar a pasta para outro PC, informe a chave de novo.
+- A chave e o histórico ficam cifrados dentro da pasta "data" e vão junto com ela:
+  abrindo a pasta em outro PC (pendrive, rede), não é preciso informar a chave de
+  novo. Por isso, quem tiver a pasta "data" tem acesso à sua chave: não a compartilhe.
 - O histórico é apagado depois de 7 dias (dá para mudar ou desligar em
   Configurações > Privacidade). Os logs não guardam o texto ditado e são apagados
   após 7 dias.

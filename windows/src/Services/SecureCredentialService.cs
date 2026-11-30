@@ -6,8 +6,10 @@ using System.Text;
 namespace VoxIA.Services
 {
     /// <summary>
-    /// Guarda a chave da Groq protegida pelo Windows (DPAPI): só o mesmo usuário, no mesmo computador,
-    /// consegue lê-la. Copiar a pasta do VoxIA para outro PC não leva a chave junto; lá ela é pedida de novo.
+    /// Guarda a chave da Groq cifrada dentro da pasta de dados do VoxIA (api_key.dat), num formato que
+    /// abre em qualquer computador: copiar ou abrir a pasta em outro PC leva a chave junto.
+    /// A chave gravada pelas versões anteriores (api_key.dpapi, presa ao PC de origem) é convertida
+    /// na primeira vez que o app abre nesse PC.
     /// </summary>
     public static class SecureCredentialService
     {
@@ -36,11 +38,10 @@ namespace VoxIA.Services
             {
                 try
                 {
-                    string path = AppPathService.ProtectedApiKeyFilePath;
+                    string path = AppPathService.ApiKeyDataFilePath;
                     if (cleanKey.Length > 0)
                     {
-                        byte[] protectedBytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(cleanKey), Entropy, DataProtectionScope.CurrentUser);
-                        File.WriteAllBytes(path, protectedBytes);
+                        WriteAtomically(path, PortableProtector.Protect(Encoding.UTF8.GetBytes(cleanKey)));
                     }
                     else if (File.Exists(path))
                     {
@@ -49,7 +50,7 @@ namespace VoxIA.Services
 
                     _cachedKey = cleanKey;
                     DeleteLegacyCopies();
-                    Logger.LogInfo("Groq API key saved (protected by Windows DPAPI).");
+                    Logger.LogInfo("Groq API key saved in the app data folder (portable).");
                 }
                 catch (Exception ex)
                 {
@@ -64,19 +65,44 @@ namespace VoxIA.Services
             {
                 if (_cachedKey != null) return _cachedKey;
 
-                string path = AppPathService.ProtectedApiKeyFilePath;
+                string path = AppPathService.ApiKeyDataFilePath;
                 if (File.Exists(path))
                 {
                     try
                     {
-                        byte[] raw = ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser);
-                        _cachedKey = Encoding.UTF8.GetString(raw).Trim();
-                        return _cachedKey;
+                        byte[] raw = PortableProtector.Unprotect(File.ReadAllBytes(path), Entropy);
+                        string key = Encoding.UTF8.GetString(raw).Trim();
+                        if (key.Length > 0)
+                        {
+                            _cachedKey = key;
+                            return _cachedKey;
+                        }
                     }
                     catch (Exception ex)
                     {
-                        // Ex.: pasta copiada de outro computador ou de outro usuário do Windows.
-                        Logger.LogError("Saved Groq API key could not be unlocked on this computer; it must be entered again", ex);
+                        Logger.LogError("Saved Groq API key (api_key.dat) could not be read", ex);
+                    }
+                }
+
+                // Versão anterior: api_key.dpapi, que só abre no computador e usuário que a gravaram.
+                string dpapiPath = AppPathService.ProtectedApiKeyFilePath;
+                if (File.Exists(dpapiPath))
+                {
+                    try
+                    {
+                        byte[] raw = ProtectedData.Unprotect(File.ReadAllBytes(dpapiPath), Entropy, DataProtectionScope.CurrentUser);
+                        string key = Encoding.UTF8.GetString(raw).Trim();
+                        if (key.Length > 0)
+                        {
+                            SaveApiKey(key); // lock reentrante: mesma thread; grava api_key.dat e apaga o .dpapi
+                            Logger.LogInfo("Groq API key converted from DPAPI to the portable format.");
+                            return key;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        // Pasta vinda de outro PC com a versão antiga: o arquivo fica, para ser convertido lá.
+                        Logger.LogError("Old DPAPI Groq API key could not be unlocked on this computer; open VoxIA once on the original PC to convert it", ex);
                     }
                 }
 
@@ -130,9 +156,18 @@ namespace VoxIA.Services
             return string.Empty;
         }
 
-        /// <summary>Apaga as cópias desprotegidas da chave deixadas pelas versões antigas.</summary>
+        private static void WriteAtomically(string path, byte[] data)
+        {
+            string tmp = path + ".tmp";
+            File.WriteAllBytes(tmp, data);
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(tmp, path);
+        }
+
+        /// <summary>Apaga as cópias da chave deixadas pelas versões antigas.</summary>
         private static void DeleteLegacyCopies()
         {
+            try { if (File.Exists(AppPathService.ProtectedApiKeyFilePath)) File.Delete(AppPathService.ProtectedApiKeyFilePath); } catch { }
             try { if (File.Exists(AppPathService.ApiKeyFilePath)) File.Delete(AppPathService.ApiKeyFilePath); } catch { }
             try { if (File.Exists(AppPathService.CredentialsFilePath)) File.Delete(AppPathService.CredentialsFilePath); } catch { }
 

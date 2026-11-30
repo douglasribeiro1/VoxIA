@@ -468,7 +468,7 @@ namespace VoxIA.UI
             _chkFieldContext = CreateToggleRow(cardPrivacy, "Enviar o texto já escrito no campo", 40);
             AddHelp(cardPrivacy, ColumnWidth,
                 "Enviar o texto já escrito no campo: ajuda a pontuar a continuação, mas manda à Groq parte do que já está escrito (que pode ter dados pessoais). Desligado por padrão.\n\n" +
-                "O histórico e a chave ficam protegidos pelo Windows e só abrem neste computador, com o seu usuário. Os logs não guardam o texto ditado e são apagados após 7 dias.");
+                "O histórico e a chave ficam cifrados na pasta \"data\" do VoxIA e vão junto se a pasta for copiada ou aberta em outro PC. Não compartilhe a pasta \"data\". Os logs não guardam o texto ditado e são apagados após 7 dias.");
             int historyTop = 92;
             Label lblHistory = new Label
             {

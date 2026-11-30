@@ -139,7 +139,7 @@ Baixe o **[VoxIA-Mac.zip](https://github.com/douglasribeiro1/VoxIA/releases/down
 ## 💰 Custo e 🔒 privacidade
 
 - **O VoxIA é gratuito.** A Groq tem um plano gratuito que costuma dar para o uso de uma pessoa. Não é preciso cadastrar cartão.
-- **A sua chave fica só no seu aparelho**, guardada de forma criptografada. Ninguém além de você (nem o autor do app) tem acesso a ela.
+- **A sua chave fica só no seu aparelho**, guardada de forma criptografada. Ninguém além de você (nem o autor do app) tem acesso a ela. No Windows (e no Mac em modo portátil) ela fica na pasta `data` ao lado do app e vai junto se a pasta for copiada ou aberta em outro computador: por isso, não compartilhe a pasta `data`.
 - **O áudio vai direto do seu aparelho para a Groq**, sem passar por nenhum outro servidor.
 - O histórico de ditados fica só no seu aparelho e é apagado após 7 dias (dá para mudar em Configurações → Privacidade).
 - Por padrão, vão para a Groq só o áudio e as palavras do seu dicionário (para acertar a grafia). O texto que já está escrito no campo só vai se você ligar essa opção em Privacidade.
