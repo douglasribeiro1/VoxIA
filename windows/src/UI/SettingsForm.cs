@@ -15,6 +15,7 @@ namespace VoxIA.UI
 
         // Seletores: formato do texto (0 = parágrafos, 1 = linha única) e modo de acionamento (0 = alternar, 1 = segurar)
         private SegmentedControl _segFormat;
+        private Action _syncCustomFormat;
         private SegmentedControl _segMode;
 
         private ToggleSwitch _chkAutoClipboard;
@@ -188,6 +189,7 @@ namespace VoxIA.UI
                     TextRenderer.DrawText(e.Graphics, "VoxIA", brand, new Point(22, 22), Color.White);
                     int w = TextRenderer.MeasureText("VoxIA", brand).Width;
                     TextRenderer.DrawText(e.Graphics, "ditado por voz", Theme.Small, new Point(22 + w, 34), Theme.SidebarMuted);
+                    TextRenderer.DrawText(e.Graphics, "versão " + BuildInfo.Version, Theme.Small, new Point(24, 52), Theme.SidebarMuted);
                 }
             };
 
@@ -504,7 +506,9 @@ namespace VoxIA.UI
             AddHelp(cardFormat, ColumnWidth,
                 "Parágrafos: a IA organiza o texto em parágrafos por assunto.\n" +
                 "Linha única: tudo numa linha só, bom para buscas e chats.\n" +
-                "Personalizado: você escreve como a IA deve corrigir e formatar o texto (ex.: \"use tópicos\", \"escreva de forma formal\"). A IA continua proibida de responder perguntas ou inventar conteúdo.");
+                "Personalizado: você escreve como a IA deve corrigir e formatar o texto (ex.: \"use tópicos\", \"escreva de forma formal\"). A IA continua proibida de responder perguntas ou inventar conteúdo.\n\n" +
+                "Atalhos para trocar o formato de qualquer programa, sem abrir o VoxIA:\n" +
+                "Ctrl + Alt + Shift + 1 = Parágrafos\nCtrl + Alt + Shift + 2 = Linha única\nCtrl + Alt + Shift + 3 = Personalizado");
             _txtCustomPrompt = new TextBox
             {
                 Location = new Point(16, 86),
@@ -522,6 +526,10 @@ namespace VoxIA.UI
             Theme.StyleSecondary(btnBigEditor);
             btnBigEditor.Click += (s, e) => OpenCustomPromptEditor();
             cardFormat.Controls.Add(btnBigEditor);
+            cardFormat.Controls.Add(Theme.CreateHint(
+                "Atalhos de qualquer programa: Ctrl + Alt + Shift + 1 (Parágrafos), 2 (Linha única) ou 3 (Personalizado). " +
+                "A troca vale na hora; um aviso perto do relógio confirma o formato escolhido.",
+                new Point(16, 232), ColumnWidth - 32));
             Action syncCustom = () =>
             {
                 bool custom = _segFormat.SelectedIndex == 2;
@@ -530,6 +538,7 @@ namespace VoxIA.UI
                 if (custom && string.IsNullOrWhiteSpace(_txtCustomPrompt.Text)) _txtCustomPrompt.Text = CustomPromptExample;
             };
             _segFormat.UserSelectionChanged += (s, e) => syncCustom();
+            _syncCustomFormat = syncCustom;
             EndCard(section, cardFormat, ref rightY);
 
             Panel cardMic = BeginCard(rightX, rightY, ColumnWidth, "Microfone");
@@ -561,8 +570,8 @@ namespace VoxIA.UI
             // Versão instalada e busca de atualizações
             Panel cardAbout = BeginCard(rightX, rightY, ColumnWidth, "Versão do VoxIA");
             string versionText = BuildInfo.Build > 0
-                ? string.Format("Você está na versão build {0}.", BuildInfo.Build)
-                : "Versão compilada à mão (sem atualização automática).";
+                ? string.Format("Você está na versão {0}.", BuildInfo.Version)
+                : string.Format("Versão {0}, compilada à mão (sem atualização automática).", BuildInfo.Version);
             cardAbout.Controls.Add(new Label { Text = versionText, Font = Theme.Body, ForeColor = Theme.Text, BackColor = Color.Transparent, AutoSize = true, Location = new Point(16, 44) });
             Button btnCheckUpdate = new Button { Text = "Procurar atualizações", Location = new Point(16, 74), Size = new Size(190, 32), Cursor = Cursors.Hand };
             Theme.StyleSecondary(btnCheckUpdate);
@@ -619,6 +628,9 @@ namespace VoxIA.UI
             Panel cardShortcuts = BeginCard(rightX, rightY, ColumnWidth, "Outros atalhos");
             AddShortcutRow(cardShortcuts, "Ctrl + Shift + W", "Adiciona a palavra selecionada ao dicionário", 40);
             AddShortcutRow(cardShortcuts, "Esc", "Cancela a gravação em andamento", 104);
+            AddShortcutRow(cardShortcuts, "Ctrl + Alt + Shift + 1", "Formato Parágrafos", 168);
+            AddShortcutRow(cardShortcuts, "Ctrl + Alt + Shift + 2", "Formato Linha única", 232);
+            AddShortcutRow(cardShortcuts, "Ctrl + Alt + Shift + 3", "Formato Personalizado (precisa do seu prompt salvo)", 296);
             EndCard(section, cardShortcuts, ref rightY);
 
             return section;
@@ -679,6 +691,15 @@ namespace VoxIA.UI
             int y = PageTop;
             EndCard(section, card, ref y);
             return section;
+        }
+
+        /// <summary>Mostra o formato ativo depois de uma troca pelo atalho Ctrl + Alt + Shift + 1/2/3.</summary>
+        public void ShowActiveFormat()
+        {
+            if (_segFormat == null) return;
+            string active = SettingsService.Current.ActivePromptId;
+            _segFormat.SelectedIndex = active == "default_single_line" ? 1 : (active == SettingsService.CustomPromptId ? 2 : 0);
+            if (_syncCustomFormat != null) _syncCustomFormat();
         }
 
         public void SelectTab(int index)

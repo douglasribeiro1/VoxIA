@@ -147,11 +147,20 @@ struct MainView: View {
 
     // MARK: Barra lateral
 
+    private var appVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+    }
+
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("VoxIA").font(.system(size: 24, weight: .bold)).foregroundColor(.white)
-                Text("ditado por voz").font(.system(size: 12)).foregroundColor(VoxColors.sidebarMuted)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("VoxIA").font(.system(size: 24, weight: .bold)).foregroundColor(.white)
+                    Text("ditado por voz").font(.system(size: 12)).foregroundColor(VoxColors.sidebarMuted)
+                }
+                if !appVersion.isEmpty {
+                    Text("versão \(appVersion)").font(.system(size: 11)).foregroundColor(VoxColors.sidebarMuted)
+                }
             }
             .padding(EdgeInsets(top: 34, leading: 10, bottom: 22, trailing: 10))
 
@@ -234,6 +243,7 @@ struct MainView: View {
                         shortcutRow(model.hotkey, "Começar e terminar o ditado")
                         shortcutRow("Esc", "Cancelar a gravação")
                         shortcutRow("Option + Shift + W", "Ensinar a palavra selecionada")
+                        shortcutRow("Control + Option + Shift + 1 / 2 / 3", "Formato: Parágrafos / Linha única / Personalizado")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

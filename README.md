@@ -59,6 +59,7 @@ O VoxIA usa a Groq para transformar sua voz em texto. Para isso, você precisa d
 | Ditar | **F8** (começa) → fale → **F8** (termina) |
 | Cancelar a gravação | **Esc** |
 | Ensinar uma palavra (nomes, termos técnicos) | Selecione a palavra e aperte **Ctrl + Shift + W** |
+| Trocar o formato do texto | **Ctrl + Alt + Shift + 1** (Parágrafos), **2** (Linha única) ou **3** (Personalizado) |
 | Abrir as configurações | Dois cliques no ícone 🎙 da bandeja |
 | Mudar o atalho, iniciar com o Windows, histórico | Configurações |
 

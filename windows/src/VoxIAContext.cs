@@ -16,6 +16,7 @@ namespace VoxIA
         private ToolStripMenuItem _menuPrompts;
         private ToolStripMenuItem _menuModeParagraphs;
         private ToolStripMenuItem _menuModeSingleLine;
+        private ToolStripMenuItem _menuModeCustom;
         private ToolStripMenuItem _menuDict;
         private ToolStripMenuItem _menuPending;
         private ToolStripMenuItem _menuHistory;
@@ -114,11 +115,13 @@ namespace VoxIA
 
             _menuRecord = new ToolStripMenuItem("Iniciar gravação", null, OnMenuRecordClick) { ShortcutKeyDisplayString = hotkey, Font = new Font(_trayMenu.Font, FontStyle.Bold) };
             _menuPrompts = new ToolStripMenuItem("Modo de transcrição");
-            _menuModeParagraphs = new ToolStripMenuItem("Em parágrafos (com quebras de linha)", null, (s, e) => SetTranscriptionMode("default_paragraphs"));
-            _menuModeSingleLine = new ToolStripMenuItem("Em linha única (sem quebras)", null, (s, e) => SetTranscriptionMode("default_single_line"));
+            _menuModeParagraphs = new ToolStripMenuItem("Em parágrafos (com quebras de linha)", null, (s, e) => SetTranscriptionMode(FormatModeIds[0])) { ShortcutKeyDisplayString = "Ctrl+Alt+Shift+1" };
+            _menuModeSingleLine = new ToolStripMenuItem("Em linha única (sem quebras)", null, (s, e) => SetTranscriptionMode(FormatModeIds[1])) { ShortcutKeyDisplayString = "Ctrl+Alt+Shift+2" };
+            _menuModeCustom = new ToolStripMenuItem("Personalizado (seu prompt)", null, (s, e) => SetTranscriptionMode(FormatModeIds[2])) { ShortcutKeyDisplayString = "Ctrl+Alt+Shift+3" };
             _menuPrompts.DropDown.Renderer = _trayMenu.Renderer;
             _menuPrompts.DropDownItems.Add(_menuModeParagraphs);
             _menuPrompts.DropDownItems.Add(_menuModeSingleLine);
+            _menuPrompts.DropDownItems.Add(_menuModeCustom);
 
             _menuDict = new ToolStripMenuItem("Dicionário de palavras", null, (s, e) => OpenDictionaryQuickForm()) { ShortcutKeyDisplayString = "Ctrl+Shift+W" };
             _menuPending = new ToolStripMenuItem("Áudios pendentes", null, (s, e) => OpenPendingForm());
@@ -197,6 +200,7 @@ namespace VoxIA
             GlobalHotkeyService.OnHotkeyReleased += OnHotkeyReleased;
             GlobalHotkeyService.OnCancelPressed += OnCancelPressed;
             GlobalHotkeyService.OnDictionaryHotkeyPressed += OnDictionaryHotkeyPressed;
+            GlobalHotkeyService.OnFormatHotkeyPressed += i => SetTranscriptionMode(FormatModeIds[i]);
             GlobalHotkeyService.Start();
         }
 
@@ -302,6 +306,10 @@ namespace VoxIA
                          "Adicionar palavra ao dicionário:  Ctrl + Shift + W  (ou Ctrl + Shift + D)\n" +
                          "   Selecione o texto em qualquer aplicativo (Word, navegador, e-mail) e pressione o atalho.\n\n" +
                          "Cancelar gravação em andamento:  Esc\n\n" +
+                         "Trocar o formato do texto:\n" +
+                         "   Ctrl + Alt + Shift + 1 = Parágrafos\n" +
+                         "   Ctrl + Alt + Shift + 2 = Linha única\n" +
+                         "   Ctrl + Alt + Shift + 3 = Personalizado\n\n" +
                          "Configurações:  clique duplo no ícone do VoxIA na bandeja do Windows.";
 
             MessageBox.Show(msg, "Guia de Atalhos — VoxIA", MessageBoxButtons.OK, MessageBoxIcon.Information);
@@ -490,21 +498,48 @@ namespace VoxIA
             }
         }
 
+        /// <summary>Formatos na ordem dos atalhos Ctrl + Alt + Shift + 1 / 2 / 3.</summary>
+        private static readonly string[] FormatModeIds = { "default_paragraphs", "default_single_line", SettingsService.CustomPromptId };
+        private static readonly string[] FormatModeNames = { "Parágrafos", "Linha única", "Personalizado" };
+
         private void UpdatePromptsMenu()
         {
-            if (_menuModeParagraphs == null || _menuModeSingleLine == null) return;
+            if (_menuModeParagraphs == null || _menuModeSingleLine == null || _menuModeCustom == null) return;
 
-            bool isSingleLine = SettingsService.Current.ActivePromptId == "default_single_line";
-            _menuModeParagraphs.Checked = !isSingleLine;
-            _menuModeSingleLine.Checked = isSingleLine;
+            string active = SettingsService.Current.ActivePromptId;
+            _menuModeSingleLine.Checked = active == FormatModeIds[1];
+            _menuModeCustom.Checked = active == FormatModeIds[2];
+            _menuModeParagraphs.Checked = !_menuModeSingleLine.Checked && !_menuModeCustom.Checked;
         }
 
         private void SetTranscriptionMode(string modeId)
         {
+            int index = Array.IndexOf(FormatModeIds, modeId);
+            if (index < 0) return;
+
+            if (modeId == SettingsService.CustomPromptId && string.IsNullOrWhiteSpace(SettingsService.Current.CustomPromptText))
+            {
+                ShowFormatBalloon("Formato Personalizado ainda sem prompt",
+                    "Escreva o seu prompt em Configurações > Idioma e texto > Personalizado e clique em Salvar. O formato atual continua valendo.",
+                    ToolTipIcon.Warning);
+                return;
+            }
+
             SettingsService.SetActivePrompt(modeId);
             UpdatePromptsMenu();
-            string modeName = (modeId == "default_single_line") ? "Linha Única (sem quebras)" : "Parágrafos (com quebras de linha)";
-            ShowNotification("Modo de Transcrição", "Modo ativo alterado para: " + modeName);
+            if (_activeSettingsForm != null && !_activeSettingsForm.IsDisposed) _activeSettingsForm.ShowActiveFormat();
+            ShowFormatBalloon("Formato: " + FormatModeNames[index], "Os próximos ditados usam o formato " + FormatModeNames[index] + ".", ToolTipIcon.Info);
+        }
+
+        /// <summary>
+        /// Confirma a troca de formato. Aparece mesmo com as notificações desligadas: quem apertou o
+        /// atalho precisa saber que ele funcionou.
+        /// </summary>
+        private void ShowFormatBalloon(string title, string text, ToolTipIcon icon)
+        {
+            if (_notifyIcon == null) return;
+            _balloonIsUpdate = false;
+            _notifyIcon.ShowBalloonTip(2500, title, text, icon);
         }
 
         private void ShowNotification(string title, string text)
@@ -567,7 +602,7 @@ namespace VoxIA
             var info = await UpdateService.CheckAsync();
             if (info == null)
             {
-                MessageBox.Show(string.Format("Você já está com a versão mais nova do VoxIA (build {0}).", BuildInfo.Build), "VoxIA", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(string.Format("Você já está com a versão mais nova do VoxIA ({0}).", BuildInfo.Version), "VoxIA", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             OnUpdateFound(info);
