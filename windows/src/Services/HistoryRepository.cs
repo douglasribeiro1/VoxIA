@@ -20,7 +20,8 @@ namespace VoxIA.Services
     }
 
     /// <summary>
-    /// Histórico de ditados, gravado protegido pelo Windows (DPAPI) e apagado depois do prazo escolhido
+    /// Histórico de ditados, gravado cifrado na pasta de dados (formato portátil, abre em qualquer PC;
+    /// o history.dat das versões anteriores, em DPAPI, é convertido) e apagado depois do prazo escolhido
     /// nas configurações (HistoryRetentionDays).
     /// </summary>
     public static class HistoryRepository
@@ -110,8 +111,14 @@ namespace VoxIA.Services
                     var serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
                     if (File.Exists(AppPathService.ProtectedHistoryFilePath))
                     {
-                        byte[] raw = ProtectedData.Unprotect(File.ReadAllBytes(AppPathService.ProtectedHistoryFilePath), Entropy, DataProtectionScope.CurrentUser);
+                        byte[] stored = File.ReadAllBytes(AppPathService.ProtectedHistoryFilePath);
+                        byte[] raw = PortableProtector.Unprotect(stored, Entropy);
                         _history = serializer.Deserialize<List<DictationHistoryItem>>(Encoding.UTF8.GetString(raw)) ?? new List<DictationHistoryItem>();
+                        if (!PortableProtector.IsPortableFormat(stored))
+                        {
+                            Save(); // converte o history.dat antigo (DPAPI) para o formato portátil
+                            Logger.LogInfo("Dictation history converted from DPAPI to the portable format.");
+                        }
                     }
                     else if (File.Exists(AppPathService.HistoryFilePath))
                     {
@@ -128,12 +135,31 @@ namespace VoxIA.Services
                 }
                 catch (Exception ex)
                 {
-                    // Ex.: pasta copiada de outro computador; o histórico de lá não pode ser lido aqui.
+                    // Ex.: history.dat antigo (DPAPI) vindo de outro computador. Guarda o arquivo de lado em vez
+                    // de sobrescrevê-lo, para ele poder ser convertido abrindo o VoxIA no PC de origem.
                     Logger.LogError("Failed to load dictation history", ex);
                     _history = new List<DictationHistoryItem>();
+                    PreserveUnreadableHistory();
                 }
 
                 ApplyRetention();
+            }
+        }
+
+        private static void PreserveUnreadableHistory()
+        {
+            try
+            {
+                string path = AppPathService.ProtectedHistoryFilePath;
+                if (!File.Exists(path)) return;
+                string backup = Path.Combine(Path.GetDirectoryName(path),
+                    "history_nao_lido_" + DateTime.Now.ToString("yyyyMMdd_HHmmss") + ".dat");
+                File.Move(path, backup);
+                Logger.LogInfo("Unreadable history.dat kept as " + Path.GetFileName(backup));
+            }
+            catch (Exception ex)
+            {
+                Logger.LogError("Failed to set aside unreadable history.dat", ex);
             }
         }
 
@@ -150,7 +176,7 @@ namespace VoxIA.Services
 
                 var serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
                 byte[] plain = Encoding.UTF8.GetBytes(serializer.Serialize(_history));
-                File.WriteAllBytes(AppPathService.ProtectedHistoryFilePath, ProtectedData.Protect(plain, Entropy, DataProtectionScope.CurrentUser));
+                File.WriteAllBytes(AppPathService.ProtectedHistoryFilePath, PortableProtector.Protect(plain));
             }
             catch (Exception ex)
             {

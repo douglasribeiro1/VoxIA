@@ -48,7 +48,7 @@ namespace VoxIA.Services
             get { return Path.Combine(_dataDirectory, "history.json"); }
         }
 
-        /// <summary>Histórico protegido pelo Windows (DPAPI). O history.json em texto puro é das versões antigas.</summary>
+        /// <summary>Histórico cifrado (formato portátil; as versões anteriores usavam DPAPI). O history.json em texto puro é das versões antigas.</summary>
         public static string ProtectedHistoryFilePath
         {
             get { return Path.Combine(_dataDirectory, "history.dat"); }
@@ -64,7 +64,13 @@ namespace VoxIA.Services
             get { return Path.Combine(_dataDirectory, "credentials.dat"); }
         }
 
-        /// <summary>Chave da Groq protegida pelo Windows (DPAPI).</summary>
+        /// <summary>Chave da Groq cifrada no formato portátil (abre em qualquer computador).</summary>
+        public static string ApiKeyDataFilePath
+        {
+            get { return Path.Combine(_dataDirectory, "api_key.dat"); }
+        }
+
+        /// <summary>Chave protegida pelo Windows (DPAPI) das versões anteriores; convertida e apagada.</summary>
         public static string ProtectedApiKeyFilePath
         {
             get { return Path.Combine(_dataDirectory, "api_key.dpapi"); }
