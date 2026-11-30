@@ -28,6 +28,7 @@ O VoxIA fica na **barra de menus** do Mac (ícone 🎙 perto do relógio) e escr
 | :--- | :--- |
 | Ditar | **Option + Espaço** → fale → **Option + Espaço** |
 | Ensinar uma palavra | Selecione a palavra e aperte **Option + Shift + W** |
+| Trocar o formato do texto | **Control + Option + Shift + 1** (Parágrafos), **2** (Linha única) ou **3** (Personalizado) |
 | Configurações, atualizações | Ícone 🎙 na barra de menus |
 
 ## 🔄 Atualizações

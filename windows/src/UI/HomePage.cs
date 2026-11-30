@@ -216,7 +216,7 @@ namespace VoxIA.UI
             };
             header.Resize += (s, e) => header.Invalidate();
 
-            _howTo = new Theme.RoundPanel { Dock = DockStyle.Top, Height = 248 };
+            _howTo = new Theme.RoundPanel { Dock = DockStyle.Top, Height = 282 };
             _howTo.Paint += PaintHowTo;
 
             _historyCard = new Theme.RoundPanel { Dock = DockStyle.Fill };
@@ -288,7 +288,8 @@ namespace VoxIA.UI
             string[][] rows = {
                 new[] { _hotkey, "Começar e terminar o ditado" },
                 new[] { "Esc", "Cancelar a gravação" },
-                new[] { "Ctrl + Shift + W", "Ensinar a palavra selecionada" }
+                new[] { "Ctrl + Shift + W", "Ensinar a palavra selecionada" },
+                new[] { "Ctrl + Alt + Shift + 1 / 2 / 3", "Formato: Parágrafos / Linha única / Personalizado" }
             };
             int y = 132;
             foreach (string[] r in rows)

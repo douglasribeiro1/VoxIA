@@ -4,6 +4,9 @@ import AppKit
 public class GlobalHotkeyService {
     public static var onHotkeyPressed: (() -> Void)?
     public static var onDictionaryHotkeyPressed: (() -> Void)?
+    /// Control + Option + Shift + 1 / 2 / 3: troca o formato (0 = Parágrafos, 1 = Linha única, 2 = Personalizado).
+    public static var onFormatHotkeyPressed: ((Int) -> Void)?
+    private static var lastFormatTriggerTime = Date.distantPast
     private static var globalMonitor: Any?
     private static var localMonitor: Any?
     private static var lastTriggerTime = Date.distantPast
@@ -23,7 +26,7 @@ public class GlobalHotkeyService {
             return event
         }
 
-        Logger.info("macOS Global Hotkey Monitor initialized (Option + Space & Control + Option + D).")
+        Logger.info("macOS Global Hotkey Monitor initialized (Option + Space, Control + Option + D, Control + Option + Shift + 1/2/3).")
     }
 
     public static func stop() {
@@ -40,6 +43,20 @@ public class GlobalHotkeyService {
     private static func handleEvent(_ event: NSEvent) {
         guard event.type == .keyDown else { return }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+
+        // 0. Formato do texto: Control + Option + Shift + 1 / 2 / 3 (key codes 18, 19, 20).
+        // Três modificadores juntos não são usados pelos apps comuns do Mac.
+        if flags.contains([.control, .option, .shift]) && !flags.contains(.command),
+           let index = [18: 0, 19: 1, 20: 2][Int(event.keyCode)] {
+            let now = Date()
+            if now.timeIntervalSince(lastFormatTriggerTime) > 0.3 {
+                lastFormatTriggerTime = now
+                DispatchQueue.main.async {
+                    onFormatHotkeyPressed?(index)
+                }
+            }
+            return
+        }
 
         // 1. Check for Dictionary Quick Add Hotkey: Option + Shift + W (Key code 13 = 'W') or Control + Option + W / D
         let isOptionShiftW = flags.contains([.option, .shift]) && (event.keyCode == 13 || event.keyCode == 2)

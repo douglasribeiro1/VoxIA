@@ -59,6 +59,9 @@ namespace VoxIA.Services
         public static event Action OnHotkeyReleased;
         public static event Action OnCancelPressed;
         public static event Action OnDictionaryHotkeyPressed;
+        /// <summary>Ctrl + Alt + Shift + 1 / 2 / 3: troca o formato (0 = Parágrafos, 1 = Linha única, 2 = Personalizado).</summary>
+        public static event Action<int> OnFormatHotkeyPressed;
+        private static DateTime _lastFormatTriggerTime = DateTime.MinValue;
 
         private static bool _comboActive = false;
         private static DateTime _lastTriggerTime = DateTime.MinValue;
@@ -268,6 +271,32 @@ namespace VoxIA.Services
                         });
                     }
                     return (IntPtr)1; // Suppress only the letter key typing so editor isn't affected
+                }
+
+                // Formato do texto: Ctrl + Alt + Shift + 1 / 2 / 3 (números de cima ou do teclado numérico).
+                // Três modificadores juntos não são usados pelos programas comuns do Windows; Ctrl + Alt
+                // sozinho vira AltGr no teclado ABNT2 (¹ ² ³) e Ctrl + Shift + número é atalho do Excel.
+                if (isKeyDown)
+                {
+                    int formatIndex = -1;
+                    if (vkCode >= 0x31 && vkCode <= 0x33) formatIndex = vkCode - 0x31;      // 1, 2, 3
+                    else if (vkCode >= 0x61 && vkCode <= 0x63) formatIndex = vkCode - 0x61; // Num 1, 2, 3
+                    if (formatIndex >= 0 && IsCtrlDown(vkCode, isKeyDown, isKeyUp) && IsAltDown(vkCode, isKeyDown, isKeyUp) &&
+                        IsShiftDown(vkCode, isKeyDown, isKeyUp) && !IsWinDown(vkCode, isKeyDown, isKeyUp))
+                    {
+                        double msSinceLast = (DateTime.Now - _lastFormatTriggerTime).TotalMilliseconds;
+                        if (msSinceLast > 300)
+                        {
+                            _lastFormatTriggerTime = DateTime.Now;
+                            int chosen = formatIndex;
+                            DispatchToUI(() =>
+                            {
+                                Action<int> handlerFormat = OnFormatHotkeyPressed;
+                                if (handlerFormat != null) handlerFormat(chosen);
+                            });
+                        }
+                        return (IntPtr)1; // não digita o número no programa aberto
+                    }
                 }
 
                 // Hotkey Match Logic based on real-time hardware key state + current event

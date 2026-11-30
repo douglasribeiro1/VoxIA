@@ -79,9 +79,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         trayMenu = NSMenu()
-        let build = UpdateService.currentBuild
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
-        let versionItem = NSMenuItem(title: build > 0 ? "VoxIA \(version) (build \(build))" : "VoxIA (compilado à mão)", action: nil, keyEquivalent: "")
+        let versionItem = NSMenuItem(title: version.isEmpty ? "VoxIA" : "VoxIA \(version)", action: nil, keyEquivalent: "")
         versionItem.isEnabled = false
         trayMenu.addItem(versionItem)
         trayMenu.addItem(NSMenuItem.separator())
@@ -106,7 +105,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setupGlobalHotkey() {
         GlobalHotkeyService.onHotkeyPressed = { [weak self] in self?.toggleDictation() }
         GlobalHotkeyService.onDictionaryHotkeyPressed = { [weak self] in self?.quickAddDictionaryFromSelection() }
+        GlobalHotkeyService.onFormatHotkeyPressed = { [weak self] index in self?.setTextFormat(index) }
         GlobalHotkeyService.start()
+    }
+
+    /// Formatos na ordem dos atalhos Control + Option + Shift + 1 / 2 / 3.
+    private static let textFormats = ["Parágrafos", "Linha única", "Personalizado"]
+
+    private func setTextFormat(_ index: Int) {
+        guard Self.textFormats.indices.contains(index) else { return }
+        let preset = Self.textFormats[index]
+        if preset == "Personalizado" && SettingsService.current.customPromptText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            showNotification(title: "Formato Personalizado ainda sem prompt",
+                             text: "Escreva o seu prompt em Configurações e clique em Salvar. O formato atual continua valendo.")
+            return
+        }
+        SettingsService.current.selectedPromptPreset = preset
+        SettingsService.save()
+        Logger.info("Text format changed by hotkey to: \(preset)")
+        showNotification(title: "Formato: \(preset)", text: "Os próximos ditados usam o formato \(preset).")
     }
 
     // MARK: - Ditado
@@ -286,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         alert.informativeText = """
         🎙 Ditar: Option + Espaço (aperte, fale e aperte de novo)
         📖 Ensinar palavra: selecione a palavra e aperte Option + Shift + W
+        📝 Formato do texto: Control + Option + Shift + 1 (Parágrafos), 2 (Linha única) ou 3 (Personalizado)
         ⚙ Menu: ícone 🎙 na barra de menus, perto do relógio
         """
         alert.addButton(withTitle: "Entendi")
@@ -316,7 +334,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Cole sua chave da Groq (começa com gsk_). Não tem? É grátis e leva 2 minutos: clique em "Criar chave na Groq", entre com sua conta Google, clique em "Create API Key" e copie a chave (ela só aparece uma vez).
         """
 
-        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 420, height: 470))
+        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 420, height: 510))
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -333,6 +351,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let format = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 200, height: 26), pullsDown: false)
         format.addItems(withTitles: ["Parágrafos", "Linha única", "Personalizado"])
         format.selectItem(withTitle: SettingsService.current.selectedPromptPreset)
+        let formatHint = NSTextField(wrappingLabelWithString: "Atalhos de qualquer app: Control + Option + Shift + 1 (Parágrafos), 2 (Linha única) ou 3 (Personalizado). A troca vale na hora e um aviso confirma o formato.")
+        formatHint.font = NSFont.systemFont(ofSize: 11)
+        formatHint.textColor = .secondaryLabelColor
+        formatHint.preferredMaxLayoutWidth = 420
         // Prompt Personalizado: caixa de texto de várias linhas (Enter quebra linha, não fecha a janela)
         let customLabel = NSTextField(labelWithString: "Prompt personalizado (usado só no formato Personalizado):")
         let customScroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 220))
@@ -349,7 +371,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         customField.string = SettingsService.current.customPromptText
         customField.toolTip = "Escreva como a IA deve revisar, organizar e formatar o ditado. A IA continua proibida de responder perguntas ou inventar conteúdo."
         customScroll.documentView = customField
-        for v in [keyField, boost, updates, copy, formatLabel, format, customLabel, customScroll] { stack.addArrangedSubview(v) }
+        for v in [keyField, boost, updates, copy, formatLabel, format, formatHint, customLabel, customScroll] { stack.addArrangedSubview(v) }
         customScroll.widthAnchor.constraint(equalToConstant: 420).isActive = true
         customScroll.heightAnchor.constraint(equalToConstant: 220).isActive = true
         keyField.widthAnchor.constraint(equalToConstant: 420).isActive = true
@@ -424,7 +446,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } else {
                     NSApp.activate(ignoringOtherApps: true)
                     let alert = NSAlert()
-                    alert.messageText = "Você já está com a versão mais nova (build \(UpdateService.currentBuild))."
+                    alert.messageText = "Você já está com a versão mais nova (\(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""))."
                     alert.runModal()
                 }
             }
