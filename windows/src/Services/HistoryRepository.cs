@@ -30,6 +30,25 @@ namespace VoxIA.Services
         private static List<DictationHistoryItem> _history = new List<DictationHistoryItem>();
         private static readonly object _lock = new object();
 
+        // A pasta pode estar aberta em mais de um computador ao mesmo tempo: antes de ler ou mudar,
+        // relê o arquivo se outro PC o gravou, para não apagar o que foi feito lá.
+        private static DateTime _fileTimeUtc = DateTime.MinValue;
+
+        private static DateTime FileTimeUtc()
+        {
+            try
+            {
+                string path = AppPathService.ProtectedHistoryFilePath;
+                return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
+            }
+            catch { return _fileTimeUtc; }
+        }
+
+        private static void ReloadIfChanged()
+        {
+            if (FileTimeUtc() != _fileTimeUtc) Load();
+        }
+
         static HistoryRepository()
         {
             Load();
@@ -39,6 +58,7 @@ namespace VoxIA.Services
         {
             lock (_lock)
             {
+                ReloadIfChanged();
                 ApplyRetention();
                 return _history.OrderByDescending(h => h.Timestamp).ToList();
             }
@@ -64,6 +84,7 @@ namespace VoxIA.Services
 
             lock (_lock)
             {
+                ReloadIfChanged();
                 _history.Add(item);
                 // Keep history capped at 1000 items to avoid bloating
                 if (_history.Count > 1000)
@@ -79,6 +100,7 @@ namespace VoxIA.Services
         {
             lock (_lock)
             {
+                ReloadIfChanged();
                 _history.Clear();
                 Save();
             }
@@ -89,6 +111,7 @@ namespace VoxIA.Services
         {
             lock (_lock)
             {
+                ReloadIfChanged();
                 int days = SettingsService.Current.HistoryRetentionDays;
                 if (days < 0) return;
 
@@ -106,6 +129,7 @@ namespace VoxIA.Services
         {
             lock (_lock)
             {
+                _fileTimeUtc = FileTimeUtc();
                 try
                 {
                     var serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
@@ -171,12 +195,14 @@ namespace VoxIA.Services
                 {
                     if (File.Exists(AppPathService.ProtectedHistoryFilePath)) File.Delete(AppPathService.ProtectedHistoryFilePath);
                     if (File.Exists(AppPathService.HistoryFilePath)) File.Delete(AppPathService.HistoryFilePath);
+                    _fileTimeUtc = FileTimeUtc();
                     return;
                 }
 
                 var serializer = new JavaScriptSerializer { MaxJsonLength = int.MaxValue };
                 byte[] plain = Encoding.UTF8.GetBytes(serializer.Serialize(_history));
                 File.WriteAllBytes(AppPathService.ProtectedHistoryFilePath, PortableProtector.Protect(plain));
+                _fileTimeUtc = FileTimeUtc();
             }
             catch (Exception ex)
             {
