@@ -9,7 +9,7 @@ namespace VoxIA
     /// </summary>
     public static class BuildInfo
     {
-        public const string Version = "1.12.0";
+        public const string Version = "1.12.1";
         public const int Build = 0;
     }
 }

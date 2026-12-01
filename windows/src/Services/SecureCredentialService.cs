@@ -16,6 +16,19 @@ namespace VoxIA.Services
         private static readonly byte[] Entropy = Encoding.UTF8.GetBytes("VoxIA_Secure_Entropy_2026");
         private static readonly object _lock = new object();
         private static string _cachedKey;
+        // Data do api_key.dat quando a chave foi lida/gravada; se outro computador trocar a chave na
+        // pasta compartilhada, a data muda e a chave é relida (não fica a chave antiga na memória).
+        private static DateTime _cachedKeyFileTimeUtc = DateTime.MinValue;
+
+        private static DateTime KeyFileTimeUtc()
+        {
+            try
+            {
+                string path = AppPathService.ApiKeyDataFilePath;
+                return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
+            }
+            catch { return _cachedKeyFileTimeUtc; }
+        }
 
         // Chave e IV fixos da versão antiga do credentials.dat. Usados só para migrar e apagar esse arquivo.
         private static readonly byte[] LegacyCryptoKey = new byte[] {
@@ -49,6 +62,7 @@ namespace VoxIA.Services
                     }
 
                     _cachedKey = cleanKey;
+                    _cachedKeyFileTimeUtc = KeyFileTimeUtc();
                     DeleteLegacyCopies();
                     Logger.LogInfo("Groq API key saved in the app data folder (portable).");
                 }
@@ -63,7 +77,10 @@ namespace VoxIA.Services
         {
             lock (_lock)
             {
-                if (_cachedKey != null) return _cachedKey;
+                DateTime fileTime = KeyFileTimeUtc();
+                if (_cachedKey != null && fileTime == _cachedKeyFileTimeUtc) return _cachedKey;
+                _cachedKey = null;
+                _cachedKeyFileTimeUtc = fileTime;
 
                 string path = AppPathService.ApiKeyDataFilePath;
                 if (File.Exists(path))
@@ -80,6 +97,8 @@ namespace VoxIA.Services
                     }
                     catch (Exception ex)
                     {
+                        // Ex.: a pasta da rede oscilou. Não memoriza "sem chave": tenta ler de novo na próxima vez.
+                        _cachedKeyFileTimeUtc = DateTime.MinValue;
                         Logger.LogError("Saved Groq API key (api_key.dat) could not be read", ex);
                     }
                 }

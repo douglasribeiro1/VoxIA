@@ -145,10 +145,32 @@ namespace VoxIA.Services
         {
             get
             {
-                if (_currentSettings == null)
+                if (_currentSettings == null || ChangedByAnotherComputer())
                     Load();
                 return _currentSettings;
             }
+        }
+
+        // Data do settings.json quando foi lido/gravado por este computador.
+        private static DateTime _loadedFileTimeUtc = DateTime.MinValue;
+        private static DateTime _lastDiskCheckUtc = DateTime.MinValue;
+
+        /// <summary>
+        /// A pasta do VoxIA pode estar aberta em vários computadores (pasta compartilhada). Se outro PC
+        /// gravou o settings.json depois que este o leu, relê do disco em vez de usar (e regravar) a cópia
+        /// antiga da memória, que apagaria o prompt e as configurações feitas no outro PC.
+        /// </summary>
+        private static bool ChangedByAnotherComputer()
+        {
+            DateTime now = DateTime.UtcNow;
+            if ((now - _lastDiskCheckUtc).TotalSeconds < 2) return false;
+            _lastDiskCheckUtc = now;
+            try
+            {
+                string path = AppPathService.SettingsFilePath;
+                return File.Exists(path) && File.GetLastWriteTimeUtc(path) != _loadedFileTimeUtc;
+            }
+            catch { return false; }
         }
 
         public static List<PromptProfile> GetDefaultProfiles()
@@ -225,6 +247,7 @@ namespace VoxIA.Services
             {
                 if (File.Exists(AppPathService.SettingsFilePath))
                 {
+                    _loadedFileTimeUtc = File.GetLastWriteTimeUtc(AppPathService.SettingsFilePath);
                     string json = File.ReadAllText(AppPathService.SettingsFilePath);
                     var serializer = new JavaScriptSerializer();
                     _currentSettings = serializer.Deserialize<AppSettings>(json);
@@ -299,7 +322,13 @@ namespace VoxIA.Services
 
                 var serializer = new JavaScriptSerializer();
                 string json = serializer.Serialize(_currentSettings);
-                File.WriteAllText(AppPathService.SettingsFilePath, json);
+                string path = AppPathService.SettingsFilePath;
+                string tmp = path + ".tmp";
+                File.WriteAllText(tmp, json);
+                if (File.Exists(path)) File.Delete(path);
+                File.Move(tmp, path);
+                _loadedFileTimeUtc = File.GetLastWriteTimeUtc(path);
+                _lastDiskCheckUtc = DateTime.UtcNow;
                 Logger.LogInfo("Settings saved successfully.");
             }
             catch (Exception ex)
