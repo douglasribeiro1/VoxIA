@@ -34,6 +34,25 @@ namespace VoxIA.Services
         private static readonly object _lock = new object();
         private static bool _isLoaded = false;
 
+        // A pasta pode estar aberta em mais de um computador ao mesmo tempo: antes de ler ou mudar,
+        // relê o arquivo se outro PC o gravou, para não apagar o que foi feito lá.
+        private static DateTime _fileTimeUtc = DateTime.MinValue;
+
+        private static DateTime FileTimeUtc()
+        {
+            try
+            {
+                string path = AppPathService.DictionaryFilePath;
+                return File.Exists(path) ? File.GetLastWriteTimeUtc(path) : DateTime.MinValue;
+            }
+            catch { return _fileTimeUtc; }
+        }
+
+        private static void ReloadIfChanged()
+        {
+            if (FileTimeUtc() != _fileTimeUtc) Load();
+        }
+
         public static event Action OnDictionaryChanged;
 
         static DictionaryService()
@@ -45,6 +64,7 @@ namespace VoxIA.Services
         {
             lock (_lock)
             {
+                _fileTimeUtc = FileTimeUtc();
                 try
                 {
                     string path = AppPathService.DictionaryFilePath;
@@ -94,6 +114,7 @@ namespace VoxIA.Services
                 var serializer = new JavaScriptSerializer();
                 string json = serializer.Serialize(_entries);
                 File.WriteAllText(path, json);
+                _fileTimeUtc = FileTimeUtc();
                 Logger.LogInfo("Dictionary saved successfully.");
 
                 if (OnDictionaryChanged != null)
@@ -129,6 +150,7 @@ namespace VoxIA.Services
         {
             lock (_lock)
             {
+                ReloadIfChanged();
                 if (!_isLoaded) Load();
                 return new List<DictionaryEntry>(_entries);
             }
@@ -149,6 +171,7 @@ namespace VoxIA.Services
 
             lock (_lock)
             {
+                ReloadIfChanged();
                 // Check if entry already exists for this original trigger (case-insensitive)
                 var existing = _entries.Find(e => string.Equals(e.Original, cleanOrig, StringComparison.OrdinalIgnoreCase));
                 if (existing != null)
@@ -175,6 +198,7 @@ namespace VoxIA.Services
         {
             lock (_lock)
             {
+                ReloadIfChanged();
                 int count = _entries.RemoveAll(e => e.Id == id);
                 if (count > 0)
                 {
@@ -190,6 +214,7 @@ namespace VoxIA.Services
         {
             lock (_lock)
             {
+                ReloadIfChanged();
                 _entries.Clear();
                 SaveInternal();
                 Logger.LogInfo("Dictionary cleared.");
@@ -207,6 +232,7 @@ namespace VoxIA.Services
             List<DictionaryEntry> list;
             lock (_lock)
             {
+                ReloadIfChanged();
                 if (!_isLoaded) Load();
                 list = new List<DictionaryEntry>(_entries);
             }

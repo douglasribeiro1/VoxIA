@@ -20,7 +20,6 @@ namespace VoxIA.UI
 
         private ToggleSwitch _chkAutoClipboard;
         private ToggleSwitch _chkAutoStart;
-        private ToggleSwitch _chkPortableMode;
         private ToggleSwitch _chkAudioBeep;
         private ToggleSwitch _chkShowHud;
         private ComboBox _cboHotkeyChoice;
@@ -453,13 +452,12 @@ namespace VoxIA.UI
 
             Panel cardSys = BeginCard(leftX, leftY, ColumnWidth, "Sistema e comportamento");
             _chkAutoStart = CreateToggleRow(cardSys, "Iniciar com o Windows (na bandeja)", 40);
-            _chkPortableMode = CreateToggleRow(cardSys, "Modo portátil (dados na pasta ./data/)", 84);
-            _chkAutoClipboard = CreateToggleRow(cardSys, "Copiar o texto final automaticamente", 128);
-            _chkAudioBeep = CreateToggleRow(cardSys, "Sinal sonoro ao iniciar e parar", 172);
-            _chkShowHud = CreateToggleRow(cardSys, "Indicador flutuante (HUD) durante o ditado", 216);
-            _chkBoostMic = CreateToggleRow(cardSys, "Microfone no máximo durante o ditado (baixa sozinho se saturar)", 260);
+            _chkAutoClipboard = CreateToggleRow(cardSys, "Copiar o texto final automaticamente", 84);
+            _chkAudioBeep = CreateToggleRow(cardSys, "Sinal sonoro ao iniciar e parar", 128);
+            _chkShowHud = CreateToggleRow(cardSys, "Indicador flutuante (HUD) durante o ditado", 172);
+            _chkBoostMic = CreateToggleRow(cardSys, "Microfone no máximo durante o ditado (baixa sozinho se saturar)", 216);
             _chkBoostMic.Checked = true;
-            _chkAutoUpdate = CreateToggleRow(cardSys, "Procurar atualizações automaticamente", 304);
+            _chkAutoUpdate = CreateToggleRow(cardSys, "Procurar atualizações automaticamente", 260);
             _chkAutoUpdate.Checked = true;
             _chkAutoClipboard.Checked = true;
             _chkAudioBeep.Checked = true;
@@ -729,7 +727,6 @@ namespace VoxIA.UI
 
             _chkAutoClipboard.Checked = s.AutoCopyToClipboard;
             _chkAutoStart.Checked = AutoStartService.IsAutoStartEnabled();
-            _chkPortableMode.Checked = AppPathService.IsPortableMode;
             _chkAudioBeep.Checked = s.AudioBeepFeedback;
             _chkShowHud.Checked = s.ShowFloatingHud;
             _chkFieldContext.Checked = s.EnableFieldContext;
@@ -952,11 +949,9 @@ namespace VoxIA.UI
             AutoStartService.SetAutoStart(_chkAutoStart.Checked);
             s.AutoStartWithWindows = _chkAutoStart.Checked;
 
-            bool enablePortable = _chkPortableMode.Checked;
-            AppPathService.EnablePortableMode(enablePortable);
-            s.PortableMode = enablePortable;
+            // Tudo (chave, prompt, histórico) fica sempre na pasta "data" ao lado do VoxIA.exe.
+            s.PortableMode = true;
 
-            // Depois de trocar o modo portátil, para a chave ser gravada na pasta de dados que vale agora
             SecureCredentialService.SaveApiKey(apiKey);
             SettingsService.Save();
             HistoryRepository.ApplyRetention();

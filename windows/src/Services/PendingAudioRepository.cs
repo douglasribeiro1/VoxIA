@@ -214,6 +214,19 @@ namespace VoxIA.Services
                         var serializer = new JavaScriptSerializer();
                         _items = serializer.Deserialize<List<AudioQueueItem>>(json) ?? new List<AudioQueueItem>();
 
+                        // A pasta pode ser aberta por outro caminho em outro PC (Z:\ x \\servidor\...):
+                        // o áudio é procurado pelo nome dentro da pasta audio_queue atual.
+                        foreach (var item in _items)
+                        {
+                            if (string.IsNullOrEmpty(item.FilePath) || File.Exists(item.FilePath)) continue;
+                            try
+                            {
+                                string local = Path.Combine(AppPathService.AudioQueueDirectory, Path.GetFileName(item.FilePath));
+                                if (File.Exists(local)) item.FilePath = local;
+                            }
+                            catch { }
+                        }
+
                         // Clean up invalid or non-existent files
                         _items.RemoveAll(item =>
                         {

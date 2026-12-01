@@ -82,80 +82,77 @@ namespace VoxIA.Services
             get { return Path.Combine(_dataDirectory, "api_key.txt"); }
         }
 
+        /// <summary>
+        /// Os dados ficam SEMPRE na pasta "data" ao lado do VoxIA.exe (ex.: a pasta compartilhada na
+        /// intranet). Nada é gravado no perfil do Windows, para que qualquer computador que abra o
+        /// VoxIA pela mesma pasta use a mesma chave, o mesmo prompt e as mesmas configurações.
+        /// Se uma versão antiga deixou dados em %APPDATA%\VoxIA (opção "modo não portátil"), eles são
+        /// trazidos para a pasta "data" uma única vez.
+        /// </summary>
         public static void InitializePaths()
         {
             string appDir = AppDomain.CurrentDomain.BaseDirectory;
-            string portableDataDir = Path.Combine(appDir, "data");
-            string nonPortableMarkerFile = Path.Combine(appDir, "non_portable.txt");
-
-            // Portable Mode is now the DEFAULT behavior for VoxIA
-            if (File.Exists(nonPortableMarkerFile))
-            {
-                _isPortableMode = false;
-                _dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VoxIA");
-            }
-            else
-            {
-                _isPortableMode = true;
-                _dataDirectory = portableDataDir;
-
-                string portableMarkerFile = Path.Combine(appDir, "portable.txt");
-                try
-                {
-                    if (!File.Exists(portableMarkerFile))
-                    {
-                        File.WriteAllText(portableMarkerFile, "VoxIA Portable Mode Marker");
-                    }
-                }
-                catch { }
-            }
+            _isPortableMode = true;
+            _dataDirectory = Path.Combine(appDir, "data");
 
             EnsureDirectoriesExist();
+
+            string nonPortableMarkerFile = Path.Combine(appDir, "non_portable.txt");
+            bool hadNonPortableMarker = File.Exists(nonPortableMarkerFile);
+            MigrateFromWindowsProfile(hadNonPortableMarker);
+            if (hadNonPortableMarker)
+            {
+                try { File.Delete(nonPortableMarkerFile); } catch { }
+            }
+
+            string portableMarkerFile = Path.Combine(appDir, "portable.txt");
+            try
+            {
+                if (!File.Exists(portableMarkerFile))
+                    File.WriteAllText(portableMarkerFile, "VoxIA Portable Mode Marker");
+            }
+            catch { }
         }
 
+        /// <summary>Mantido por compatibilidade: o VoxIA agora é sempre portátil.</summary>
         public static void EnablePortableMode(bool enable)
         {
-            string appDir = AppDomain.CurrentDomain.BaseDirectory;
-            string portableMarkerFile = Path.Combine(appDir, "portable.txt");
-            string nonPortableMarkerFile = Path.Combine(appDir, "non_portable.txt");
-            string portableDataDir = Path.Combine(appDir, "data");
+            InitializePaths();
+        }
 
-            if (enable)
+        /// <summary>
+        /// Copia para a pasta "data" os arquivos que versões antigas gravaram em %APPDATA%\VoxIA.
+        /// Com o marcador non_portable.txt, os dados do perfil eram os que estavam em uso e têm
+        /// prioridade; sem ele, só preenchem o que estiver faltando na pasta "data".
+        /// </summary>
+        private static void MigrateFromWindowsProfile(bool profileWasActive)
+        {
+            try
             {
-                if (File.Exists(nonPortableMarkerFile))
+                string legacyDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VoxIA");
+                if (!Directory.Exists(legacyDir)) return;
+                if (string.Equals(Path.GetFullPath(legacyDir).TrimEnd('\\'), Path.GetFullPath(_dataDirectory).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase)) return;
+
+                string[] names = { "settings.json", "api_key.dat", "api_key.dpapi", "api_key.txt", "credentials.dat",
+                                   "dictionary.json", "history.dat", "history.json" };
+                int copied = 0;
+                foreach (string name in names)
                 {
-                    try { File.Delete(nonPortableMarkerFile); } catch { }
+                    string src = Path.Combine(legacyDir, name);
+                    if (!File.Exists(src)) continue;
+                    string dst = Path.Combine(_dataDirectory, name);
+                    if (File.Exists(dst) && !profileWasActive) continue;
+                    try { File.Copy(src, dst, true); copied++; } catch { }
                 }
 
-                if (!Directory.Exists(portableDataDir))
-                    Directory.CreateDirectory(portableDataDir);
+                // Tira os dados do perfil do Windows: a pasta é renomeada (não apagada) para não perder nada.
+                string backup = legacyDir + ".migrado_" + DateTime.Now.ToString("yyyyMMdd_HHmmss");
+                try { Directory.Move(legacyDir, backup); } catch { }
 
-                if (!File.Exists(portableMarkerFile))
-                {
-                    try { File.WriteAllText(portableMarkerFile, "VoxIA Portable Mode Marker"); } catch { }
-                }
-
-                _isPortableMode = true;
-                _dataDirectory = portableDataDir;
+                if (copied > 0)
+                    Logger.LogInfo(string.Format("Moved {0} file(s) from %APPDATA%\\VoxIA to the app data folder.", copied));
             }
-            else
-            {
-                if (File.Exists(portableMarkerFile))
-                {
-                    try { File.Delete(portableMarkerFile); } catch { }
-                }
-
-                try
-                {
-                    File.WriteAllText(nonPortableMarkerFile, "VoxIA Non-Portable Mode Marker");
-                }
-                catch { }
-
-                _isPortableMode = false;
-                _dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "VoxIA");
-            }
-
-            EnsureDirectoriesExist();
+            catch { }
         }
 
         public static void EnsureDirectoriesExist()
