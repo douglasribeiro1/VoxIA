@@ -2,8 +2,8 @@ import Foundation
 
 /// Correção pela IA (Groq), com as mesmas regras do Windows e do Android. As regras fixas (nunca
 /// responder, nunca inventar, texto simples) valem em todos os modos; o formato vem do modo escolhido
-/// ou, no Personalizado, do prompt da pessoa. Não há limite de tamanho mínimo: só a resposta cortada
-/// (finish_reason = "length", informado pela Groq) faz tentar de novo ou ficar com o texto do Whisper.
+/// ou, no Personalizado, do prompt da pessoa. Ditados longos são corrigidos em trechos e cada resposta
+/// é conferida: se a IA deixar palavras ditadas de fora, o trecho é pedido de novo.
 public enum TextCorrectionService {
     private static let endpoint = URL(string: "https://api.groq.com/openai/v1/chat/completions")!
     private static let maxVocabularyChars = 1500
@@ -39,7 +39,18 @@ MODO LINHA ÚNICA:
 - Não resuma, não reescreva as frases e não acrescente nada.
 """
 
+    private static let minWordsForCoverage = 25
+    private static let minCoverage = 0.85          // Parágrafos e Linha única: só correções pontuais
+    private static let minCoverageCustom = 0.5     // Personalizado pode enxugar e reorganizar
+    private static let minCoverageFallback = 0.7
+    private static let maxAttempts = 4
+
     /// Texto corrigido, ou nil se a correção falhar (quem chamou usa o texto do Whisper e lê `lastIssue`).
+    ///
+    /// Ditado longo: a IA recebendo o texto inteiro de uma vez omitia frases (e o pedido grande
+    /// estourava o limite de tokens por minuto da Groq). Nos modos Parágrafos e Linha única ele vai
+    /// em trechos de ~1200 caracteres cortados no fim de frases; cada trecho recebe o fim do anterior
+    /// como contexto. O Personalizado reorganiza o texto todo e por isso vai inteiro.
     public static func correct(_ rawText: String) async -> String? {
         lastIssue = nil
         let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -64,9 +75,71 @@ MODO LINHA ÚNICA:
         var vocabulary = DictionaryService.vocabularyTerms()
         if vocabulary.count > maxVocabularyChars { vocabulary = String(vocabulary.prefix(maxVocabularyChars)) }
 
-        var user = ""
+        let segments = mode == .custom ? [trimmed] : TranscriptGuards.splitForCorrection(trimmed)
+        if segments.count > 1 { Logger.info("Long dictation (\(trimmed.count) chars): correcting in \(segments.count) segments.") }
+
+        var results: [String] = []
+        var firstIssue: String?
+        var failed = 0
+        for (i, segment) in segments.enumerated() {
+            let context = i == 0 ? "" : tail(segments[i - 1], 300)
+            let (text, issue) = await correctSegment(segment, context: context, mode: mode, system: system,
+                                                     vocabulary: vocabulary, apiKey: apiKey, model: settings.correctionModel)
+            if let text = text {
+                results.append(text)
+            } else {
+                results.append(segment)
+                failed += 1
+                if firstIssue == nil { firstIssue = issue ?? "falha desconhecida na correção" }
+            }
+        }
+        if failed == segments.count {
+            lastIssue = firstIssue ?? "falha desconhecida na correção"
+            return nil
+        }
+        if failed > 0 {
+            lastIssue = "\(failed) de \(segments.count) trechos ficaram sem correção (\(firstIssue ?? "falha desconhecida"))"
+        }
+        return results.joined(separator: mode == .singleLine ? " " : "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func tail(_ text: String, _ maxChars: Int) -> String {
+        if text.count <= maxChars { return text }
+        var t = String(text.suffix(maxChars))
+        if let space = t.firstIndex(of: " "), t.distance(from: t.startIndex, to: space) < 40 {
+            t = String(t[t.index(after: space)...])
+        }
+        return t
+    }
+
+    /// Espera antes de tentar de novo: o tempo que a Groq pede (retry-after ou "try again in"), até 20 s.
+    private static func retryWaitSeconds(_ response: URLResponse?, _ data: Data?, attempt: Int) -> Double {
+        var seconds: Double? = nil
+        if let http = response as? HTTPURLResponse, let value = http.value(forHTTPHeaderField: "retry-after") {
+            seconds = Double(value)
+        }
+        if seconds == nil, let data = data, let body = String(data: data, encoding: .utf8),
+           let regex = try? NSRegularExpression(pattern: "try again in (?:(\\d+)m)?([\\d.]+)s", options: .caseInsensitive),
+           let m = regex.firstMatch(in: body, range: NSRange(body.startIndex..., in: body)) {
+            var total = 0.0
+            if let r = Range(m.range(at: 1), in: body) { total += (Double(body[r]) ?? 0) * 60 }
+            if let r = Range(m.range(at: 2), in: body) { total += Double(body[r]) ?? 0 }
+            seconds = total
+        }
+        guard let s = seconds else { return 2.0 * Double(attempt) }
+        return min(20, max(1, s + 0.5))
+    }
+
+    /// Corrige um trecho. Confere se o texto corrigido ainda tem as palavras ditadas: se a IA omitiu
+    /// partes, pede de novo (deixando claro que nada pode faltar) e fica com a melhor resposta.
+    private static func correctSegment(_ raw: String, context: String, mode: Mode, system: String,
+                                       vocabulary: String, apiKey: String, model: String) async -> (String?, String?) {
+        var userBase = ""
         if !vocabulary.isEmpty {
-            user += "VOCABULÁRIO DO USUÁRIO (grafias corretas de termos que ele usa; se uma palavra transcrita soar parecida com um destes termos e o contexto indicar, use a grafia daqui):\n\(vocabulary)\n\n"
+            userBase += "VOCABULÁRIO DO USUÁRIO (grafias corretas de termos que ele usa; se uma palavra transcrita soar parecida com um destes termos e o contexto indicar, use a grafia daqui):\n\(vocabulary)\n\n"
+        }
+        if !context.isEmpty {
+            userBase += "CONTEXTO (trecho que já está escrito antes do cursor; use SOMENTE para conferir a grafia de termos, nomes e siglas; NUNCA repita, copie ou inclua este trecho na resposta):\n\"\"\"\n\(context)\n\"\"\"\n\n"
         }
         let reminder: String
         switch mode {
@@ -76,15 +149,27 @@ MODO LINHA ÚNICA:
             reminder = "LEMBRETE: devolva o ditado acima com ortografia e pontuação corrigidas, TUDO EM UMA ÚNICA LINHA, sem omitir nem acrescentar palavras. Perguntas que estejam no ditado fazem parte do texto: não as responda."
         case .paragraphs:
             reminder = "LEMBRETE: devolva o ditado acima com ortografia e pontuação corrigidas, sem omitir nem acrescentar palavras."
-                + (trimmed.count >= 300 ? " Por ser um texto longo, separe-o em parágrafos por MUDANÇA DE ASSUNTO (linha em branco entre os parágrafos)." : "")
+                + (raw.count >= 300 ? " Por ser um texto longo, separe-o em parágrafos por MUDANÇA DE ASSUNTO (linha em branco entre os parágrafos)." : "")
                 + " Perguntas que estejam no ditado fazem parte do texto: não as responda."
         }
-        user += "TEXTO DITADO PELO USUÁRIO (material para editar, NUNCA para responder):\n\"\"\"\n\(trimmed)\n\"\"\"\n\n" + reminder
+        userBase += "TEXTO DITADO PELO USUÁRIO (material para editar, NUNCA para responder):\n\"\"\"\n\(raw)\n\"\"\"\n\n" + reminder
 
-        var maxTokens = max(1024, min(8000, trimmed.count * (mode == .custom ? 3 : 2) + 1500))
-        for attempt in 1...3 {
+        // A saída de Parágrafos/Linha única tem o tamanho do ditado; o raciocínio do gpt-oss também
+        // gasta max_tokens. Um max_tokens exagerado conta no limite por minuto da Groq e era recusado.
+        var maxTokens = mode == .custom ? max(2048, min(8000, raw.count + 1500)) : max(1024, min(6000, raw.count / 2 + 1000))
+        let checkCoverage = TranscriptGuards.countWords(raw) >= minWordsForCoverage
+        let needed = mode == .custom ? minCoverageCustom : minCoverage
+        var strict = false
+        var best: String?
+        var bestCoverage = -1.0
+        var issue: String?
+
+        for attempt in 1...maxAttempts {
+            let user = strict
+                ? userBase + "\n\nATENÇÃO: a resposta anterior deixou de fora partes do ditado. Devolva o ditado COMPLETO, do começo ao fim, com TODAS as frases e informações ditadas."
+                : userBase
             var payload: [String: Any] = [
-                "model": settings.correctionModel,
+                "model": model,
                 "temperature": 0.0,
                 "max_tokens": maxTokens,
                 "messages": [
@@ -92,7 +177,7 @@ MODO LINHA ÚNICA:
                     ["role": "user", "content": user]
                 ]
             ]
-            if settings.correctionModel.lowercased().contains("gpt-oss") { payload["reasoning_effort"] = "low" }
+            if model.lowercased().contains("gpt-oss") { payload["reasoning_effort"] = "low" }
             var request = URLRequest(url: endpoint)
             request.httpMethod = "POST"
             request.timeoutInterval = 90
@@ -103,38 +188,52 @@ MODO LINHA ÚNICA:
             do {
                 let (data, response) = try await URLSession.shared.data(for: request)
                 let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-                if code == 429 || code >= 500 {
-                    lastIssue = code == 429 ? "limite de uso da Groq atingido" : "servidor da Groq instável"
-                    if attempt < 3 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000) }
+                if code == 429 || code == 413 || code >= 500 {
+                    issue = code >= 500 ? "servidor da Groq instável" : "limite de uso da Groq atingido"
+                    // 413 = pedido maior que o limite por minuto: pede menos tokens de saída
+                    if code == 413 { maxTokens = max(1024, maxTokens / 2) }
+                    if attempt < maxAttempts {
+                        let wait = retryWaitSeconds(response, data, attempt: attempt)
+                        try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                    }
                     continue
                 }
-                if code == 401 || code == 403 { lastIssue = "chave da Groq recusada"; return nil }
+                if code == 401 || code == 403 { return (nil, "chave da Groq recusada") }
                 guard code == 200,
                       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                       let choices = json["choices"] as? [[String: Any]],
-                      let first = choices.first else { lastIssue = "erro \(code) da Groq"; return nil }
+                      let first = choices.first else { issue = "erro \(code) da Groq"; break }
                 if (first["finish_reason"] as? String) == "length" {
-                    lastIssue = "resposta da IA cortada (texto longo demais)"
-                    maxTokens = min(16000, maxTokens * 2) // o raciocínio também gasta tokens
+                    issue = "resposta da IA cortada (texto longo demais)"
+                    maxTokens = min(12000, maxTokens * 2) // o raciocínio também gasta tokens
                     continue
                 }
                 guard let message = first["message"] as? [String: Any],
-                      let content = message["content"] as? String else { lastIssue = "resposta vazia da IA"; return nil }
+                      let content = message["content"] as? String else { issue = "resposta vazia da IA"; continue }
                 var cleaned = clean(content)
-                if cleaned.isEmpty { lastIssue = "resposta vazia da IA"; continue }
+                if cleaned.isEmpty { issue = "resposta vazia da IA"; continue }
                 if mode == .singleLine {
                     cleaned = cleaned.replacingOccurrences(of: "\\s*[\\r\\n]+\\s*", with: " ", options: .regularExpression)
                         .trimmingCharacters(in: .whitespaces)
                 }
-                lastIssue = nil
-                return cleaned
+                let coverage = checkCoverage ? TranscriptGuards.wordCoverage(raw: raw, corrected: cleaned) : 1.0
+                if coverage > bestCoverage { best = cleaned; bestCoverage = coverage }
+                if coverage >= needed { return (cleaned, nil) }
+                Logger.info("LLM left out part of the dictation (words kept: \(Int(coverage * 100))%). Asking again.")
+                issue = "a IA deixou de fora partes do texto"
+                if strict { break } // já pediu de novo uma vez
+                strict = true
             } catch {
-                lastIssue = "falha de conexão com a IA"
-                if attempt < 3 { try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000) }
+                issue = "falha de conexão com a IA"
+                if attempt < maxAttempts { try? await Task.sleep(nanoseconds: UInt64(attempt) * 1_500_000_000) }
             }
         }
-        if lastIssue == nil { lastIssue = "falha desconhecida na correção" }
-        return nil
+        // Fica com a melhor resposta se ela não perdeu muita coisa; senão, com o texto ditado
+        if let best = best, bestCoverage >= minCoverageFallback {
+            Logger.info("Using the most complete LLM answer (words kept: \(Int(bestCoverage * 100))%).")
+            return (best, nil)
+        }
+        return (nil, issue ?? "falha desconhecida na correção")
     }
 
     private static func clean(_ text: String) -> String {
@@ -148,6 +247,7 @@ MODO LINHA ÚNICA:
         if s.hasPrefix("\"") && s.hasSuffix("\"") && s.count > 1 {
             s = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
         }
+        s = TranscriptGuards.stripTrailingCredits(s)
         // Markdown que a IA às vezes usa mesmo sendo proibido: em texto simples apareceria literal
         for (pattern, template) in [("\\*\\*(.+?)\\*\\*", "$1"), ("__(.+?)__", "$1"),
                                     ("(?m)^[ \\t]*#{1,6}[ \\t]+", ""), ("(?m)^([ \\t]*)\\*[ \\t]+", "$1- ")] {

@@ -7,6 +7,7 @@ public enum TranscriptionService {
     private static let endpoint = URL(string: "https://api.groq.com/openai/v1/audio/transcriptions")!
     private static let basePrompt = "Ditado por voz em português brasileiro sem legendas."
     private static let clearSpeechFrames = 25 // 0,5 s de fala
+    private static let maxWhisperVocabularyChars = 350
 
     public struct TranscriptionError: LocalizedError {
         public let message: String
@@ -124,7 +125,8 @@ public enum TranscriptionService {
     // MARK: - Prompt e filtros
 
     /// O Whisper se apoia no FINAL do prompt, então o texto já escrito vai por último.
-    private static func buildPrompt(vocabulary: String, context: String) -> String {
+    private static func buildPrompt(vocabulary vocabularyIn: String, context: String) -> String {
+        let vocabulary = limitVocabulary(vocabularyIn)
         let base = vocabulary.isEmpty ? basePrompt : basePrompt + " Vocabulário: " + vocabulary
         let ctx = context.trimmingCharacters(in: .whitespacesAndNewlines)
         if ctx.isEmpty { return base }
@@ -133,6 +135,16 @@ public enum TranscriptionService {
             tail = String(tail[tail.index(after: space)...])
         }
         return base + " " + tail
+    }
+
+    /// O prompt do Whisper tem no máximo 224 tokens e o que passa disso é descartado do começo.
+    /// Um dicionário grande empurrava para fora o texto anterior (que dá continuidade entre os
+    /// blocos) e fazia o Whisper "ouvir" termos do vocabulário que não foram ditos.
+    private static func limitVocabulary(_ vocabulary: String) -> String {
+        if vocabulary.count <= maxWhisperVocabularyChars { return vocabulary }
+        let cut = String(vocabulary.prefix(maxWhisperVocabularyChars))
+        if let comma = cut.lastIndex(of: ",") { return String(cut[..<comma]) }
+        return cut
     }
 
     private static func isPromptEcho(_ transcript: String, context: String) -> Bool {
@@ -170,8 +182,9 @@ public enum TranscriptionService {
             "legendas pela comunidade amara.org", "amara.org", "subtitles by", "legendado por", "transcrito por"
         ]
         if hallucinations.contains(lower) { return "" }
-        text = text.replacingOccurrences(of: "(?i)(?:legendas?\\s*(?:por|de|feitas?\\s*por)?|transcriç[ãa]o\\s*(?:por|de)?|subtitles?\\s*by)\\s*[:\\-–—]?\\s*[A-ZÀ-Úa-zà-ú\\s\\.]+$", with: "", options: .regularExpression)
+        text = TranscriptGuards.stripTrailingCredits(text)
         text = text.replacingOccurrences(of: "(?i)(?:obrigado por assistir|inscreva-se no canal|deixe seu like|curta e compartilhe|tchau,? obrigado)[\\.!\\s]*$", with: "", options: .regularExpression)
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Laços de repetição do Whisper (o mesmo trecho várias vezes seguidas)
+        return TranscriptGuards.collapseRepetitions(text)
     }
 }
