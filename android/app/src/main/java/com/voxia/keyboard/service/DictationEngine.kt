@@ -136,6 +136,7 @@ class DictationEngine(context: Context) {
             Log.w("VoxIA", "Correção pela IA não aplicada: $lastCorrectionIssue")
             null
         }
+        groqClient.lastPartialIssue?.let { if (correctedText != null) lastCorrectionIssue = it }
 
         val finalRawText = if (!correctedText.isNullOrBlank()) correctedText else rawTranscript
         val finalText = dictionaryManager.applyReplacements(finalRawText)

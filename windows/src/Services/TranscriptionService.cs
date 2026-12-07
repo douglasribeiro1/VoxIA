@@ -18,6 +18,8 @@ namespace VoxIA.Services
 
         private const int ClearSpeechFrames = 25; // 0,5 s de fala em quadros de 20 ms
 
+        private const int MaxWhisperVocabularyChars = 350;
+
         public static Task<string> TranscribeAudioAsync(string audioFilePath, string modelOverride, string contextText)
         {
             return TranscribeAudioAsync(audioFilePath, modelOverride, contextText, null, -1);
@@ -71,7 +73,7 @@ namespace VoxIA.Services
                 string soFar = sb.ToString();
                 string promptContext = soFar.Length == 0 ? firstContext : JoinText(prefixText, soFar);
                 string prompt = BuildPrompt(vocabulary, promptContext);
-                string piece = StripSoundTags(await SendToWhisperAsync(parts[i], model, apiKey, prompt));
+                string piece = TranscriptGuards.CollapseRepetitions(StripSoundTags(await SendToWhisperAsync(parts[i], model, apiKey, prompt)));
                 if (IsPromptEcho(piece, promptContext))
                 {
                     Logger.LogInfo(string.Format("Whisper block {0}/{1} only repeated its prompt; ignored.", i + 1, parts.Count));
@@ -190,12 +192,26 @@ namespace VoxIA.Services
         // The dictionary terms come before it, so Whisper prefers their spelling for similar sounds.
         private static string BuildPrompt(string vocabulary, string contextText)
         {
+            vocabulary = LimitVocabulary(vocabulary);
             string basePrompt = string.IsNullOrWhiteSpace(vocabulary) ? BasePrompt : BasePrompt + " Vocabulário: " + vocabulary;
             if (string.IsNullOrWhiteSpace(contextText)) return basePrompt;
             string tail = contextText.Length > 220 ? contextText.Substring(contextText.Length - 220) : contextText;
             int firstSpace = tail.IndexOf(' ');
             if (contextText.Length > 220 && firstSpace > 0 && firstSpace < 40) tail = tail.Substring(firstSpace + 1);
             return basePrompt + " " + tail;
+        }
+
+        /// <summary>
+        /// O prompt do Whisper tem no máximo 224 tokens e o que passa disso é descartado do começo.
+        /// Um dicionário grande empurrava para fora o texto anterior (que dá continuidade entre os
+        /// blocos) e fazia o Whisper "ouvir" termos do vocabulário que não foram ditos.
+        /// </summary>
+        private static string LimitVocabulary(string vocabulary)
+        {
+            if (string.IsNullOrEmpty(vocabulary) || vocabulary.Length <= MaxWhisperVocabularyChars) return vocabulary;
+            string cut = vocabulary.Substring(0, MaxWhisperVocabularyChars);
+            int comma = cut.LastIndexOf(',');
+            return comma > 0 ? cut.Substring(0, comma) : cut;
         }
 
         /// <summary>
@@ -258,10 +274,13 @@ namespace VoxIA.Services
             }
 
             // 3. Strip trailing subtitle credits e.g. "Legendas por: Fulano de Tal", "Transcrição: Maria"
-            text = Regex.Replace(text, @"(?i)(?:legendas?\s*(?:por|de|feitas?\s*por)?|transcriç[ãa]o\s*(?:por|de)?|traduç[ãa]o\s*(?:por|de)?|editado\s*por|subtitles?\s*by|captioned\s*by)\s*[:\-–—]?\s*[A-ZÀ-Úa-zà-ú\s\.]+$", "", RegexOptions.IgnoreCase).Trim();
+            text = TranscriptGuards.StripTrailingCredits(text);
 
             // 4. Strip trailing YouTube/video ending phrases
             text = Regex.Replace(text, @"(?i)(?:obrigado por assistir|inscreva-se no canal|deixe seu like|curta e compartilhe|valeu e até a próxima|e aí: tchau,? obrigado|tchau,? obrigado)[\.!\s]*$", "", RegexOptions.IgnoreCase).Trim();
+
+            // 5. Laços de repetição do Whisper (o mesmo trecho várias vezes seguidas)
+            text = TranscriptGuards.CollapseRepetitions(text);
 
             return text;
         }

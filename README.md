@@ -114,6 +114,7 @@ Chave, dicionário e configurações continuam iguais. O arquivo baixado é conf
 - **Ditados longos ficam prontos mais rápido:** enquanto você ainda fala, os trechos já terminados vão sendo transcritos. Ao parar, só falta o último trecho.
 - **Microfone no máximo durante o ditado (Windows):** ao começar a falar, o VoxIA sobe o volume de captação do microfone para 100% e devolve o nível original quando você para. Se o som saturar (microfone perto demais), ele baixa sozinho. Bom para quem deixa o fone em cima da mesa. Dá para desligar em Configurações.
 - **Envio compactado sem perda** (FLAC): o arquivo fica menor e chega mais rápido, com o mesmo som.
+- **Ditados longos corrigidos por partes e conferidos:** texto longo vai para a IA em trechos de ~1200 caracteres (cortados no fim das frases). Cada trecho corrigido é comparado com o que foi ditado: se a IA deixar frases de fora, o VoxIA pede de novo. Repetições que o Whisper às vezes inventa ("e o paciente e o paciente e o paciente…") são removidas.
 
 ---
 

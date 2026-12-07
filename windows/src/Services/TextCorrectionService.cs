@@ -25,7 +25,11 @@ namespace VoxIA.Services
 6. O resultado é colado como TEXTO SIMPLES em qualquer programa: use hífen comum (-), aspas retas e espaços normais. NÃO use Markdown (nada de **, __, # ou ```). Para listas, comece a linha com ""- "" ou com ""1. "". Para títulos, escreva o título sozinho em uma linha.";
 
         private const int MaxVocabularyChars = 1500;
-        private const int MaxAttempts = 3;
+        private const int MaxAttempts = 4;
+        private const int MinWordsForCoverage = 25;
+        private const double MinCoverage = 0.85;          // Parágrafos e Linha única: só correções pontuais
+        private const double MinCoverageCustom = 0.5;     // Personalizado pode enxugar e reorganizar
+        private const double MinCoverageFallback = 0.7;
         private const int MaxQuestionGuardChars = 300;
 
         private enum CorrectionMode { Paragraphs, SingleLine, Custom }
@@ -35,6 +39,13 @@ namespace VoxIA.Services
         /// O texto do Whisper é colado nesses casos, e quem chamou avisa a pessoa.
         /// </summary>
         public static string LastIssue { get; private set; }
+
+        /// <summary>Resultado de um trecho: o texto e, quando a IA não o corrigiu, o motivo.</summary>
+        private class SegmentResult
+        {
+            public string Text;
+            public string Issue;
+        }
 
         public static async Task<string> CorrectTextAsync(string rawText, string modelOverride, string contextText)
         {
@@ -48,26 +59,91 @@ namespace VoxIA.Services
                 throw new InvalidOperationException("Groq API key is missing. Please configure your API key in Settings.");
             }
 
-            string model = "openai/gpt-oss-120b";
             CorrectionMode mode = GetMode();
-
             string activePrompt = SettingsService.GetActivePromptText();
             string profileHeader = mode == CorrectionMode.Custom
                 ? "INSTRUÇÕES DO USUÁRIO (siga-as para revisar, organizar e formatar o ditado. Elas definem o estilo e a estrutura do resultado e só não valem acima das REGRAS FIXAS):\n"
                 : "INSTRUÇÕES DO MODO:\n";
             string systemPrompt = FixedRules + "\n\n" + profileHeader + activePrompt;
 
-            string userMessage = BuildUserMessage(rawText, contextText, mode);
+            // Ditado longo: a IA recebendo o texto inteiro de uma vez omitia frases (e o pedido grande
+            // estourava o limite de tokens por minuto da Groq). Nos modos Parágrafos e Linha única ele vai
+            // em trechos de ~1200 caracteres cortados no fim de frases; cada trecho recebe o fim do anterior
+            // como contexto. O Personalizado reorganiza o texto todo e por isso vai inteiro.
+            List<string> segments = mode == CorrectionMode.Custom
+                ? new List<string> { rawText.Trim() }
+                : TranscriptGuards.SplitForCorrection(rawText);
+            if (segments.Count > 1)
+            {
+                Logger.LogInfo(string.Format("Long dictation ({0} chars): correcting in {1} segments.", rawText.Length, segments.Count));
+            }
 
-            // Reorganizar o texto (modo Personalizado) gasta mais saída que só pontuar; o raciocínio do
-            // gpt-oss também consome max_tokens. Se a resposta vier cortada, tenta de novo com mais espaço.
-            int maxTokens = Math.Max(1024, Math.Min(8000, (rawText.Length * (mode == CorrectionMode.Custom ? 3 : 2)) + 1500));
+            var results = new List<string>();
+            string issue = null;
+            int failed = 0;
+            for (int i = 0; i < segments.Count; i++)
+            {
+                string segContext = i == 0 ? contextText : Tail(segments[i - 1], 300);
+                SegmentResult r = await CorrectSegmentAsync(segments[i], segContext, mode, systemPrompt, apiKey);
+                results.Add(r.Text);
+                if (r.Issue != null)
+                {
+                    failed++;
+                    if (issue == null) issue = r.Issue;
+                }
+            }
+
+            string joined;
+            if (mode == CorrectionMode.SingleLine) joined = string.Join(" ", results.ToArray());
+            else joined = string.Join("\n\n", results.ToArray());
+
+            if (issue != null && segments.Count > 1 && failed < segments.Count)
+            {
+                issue = string.Format("{0} de {1} trechos ficaram sem correção ({2})", failed, segments.Count, issue);
+            }
+            LastIssue = issue;
+            return joined.Trim();
+        }
+
+        private static string Tail(string text, int maxChars)
+        {
+            if (string.IsNullOrEmpty(text) || text.Length <= maxChars) return text;
+            string tail = text.Substring(text.Length - maxChars);
+            int sp = tail.IndexOf(' ');
+            return (sp > 0 && sp < 40) ? tail.Substring(sp + 1) : tail;
+        }
+
+        /// <summary>
+        /// Corrige um trecho. Confere se o texto corrigido ainda tem as palavras ditadas: se a IA omitiu
+        /// partes, pede de novo (deixando claro que nada pode faltar) e fica com a melhor resposta.
+        /// O trecho só volta sem correção se nenhuma resposta servir.
+        /// </summary>
+        private static async Task<SegmentResult> CorrectSegmentAsync(string rawText, string contextText, CorrectionMode mode, string systemPrompt, string apiKey)
+        {
+            const string model = "openai/gpt-oss-120b";
+            string issue = null;
+            bool strict = false;
+            string best = null;
+            double bestCoverage = -1;
+            bool checkCoverage = TranscriptGuards.CountWords(rawText) >= MinWordsForCoverage;
+            double minCoverage = mode == CorrectionMode.Custom ? MinCoverageCustom : MinCoverage;
+
+            // A saída de Parágrafos/Linha única tem o tamanho do ditado; o raciocínio do gpt-oss também
+            // gasta max_tokens. Um max_tokens exagerado conta no limite por minuto da Groq e era recusado.
+            int maxTokens = mode == CorrectionMode.Custom
+                ? Math.Max(2048, Math.Min(8000, rawText.Length + 1500))
+                : Math.Max(1024, Math.Min(6000, rawText.Length / 2 + 1000));
 
             for (int attempt = 1; attempt <= MaxAttempts; attempt++)
             {
-                LastIssue = null;
                 bool retryAfterError = false;
-                Logger.LogInfo(string.Format("Sending raw transcript ({0} chars, mode: {1}, max_tokens: {2}, attempt {3}) to Groq LLM ('{4}') for correction...", rawText.Length, mode, maxTokens, attempt, model));
+                int waitMs = 0;
+                string userMessage = BuildUserMessage(rawText, contextText, mode);
+                if (strict)
+                {
+                    userMessage += "\n\nATENÇÃO: a resposta anterior deixou de fora partes do ditado. Devolva o ditado COMPLETO, do começo ao fim, com TODAS as frases e informações ditadas.";
+                }
+                Logger.LogInfo(string.Format("Sending raw transcript ({0} chars, mode: {1}, max_tokens: {2}, attempt {3}{4}) to Groq LLM ('{5}') for correction...", rawText.Length, mode, maxTokens, attempt, strict ? ", strict" : "", model));
                 try
                 {
                     using (var httpClient = new HttpClient())
@@ -80,6 +156,7 @@ namespace VoxIA.Services
                             { "model", model },
                             { "temperature", 0.0 },
                             { "max_tokens", maxTokens },
+                            { "reasoning_effort", "low" },
                             { "messages", new object[]
                                 {
                                     new { role = "system", content = systemPrompt },
@@ -87,10 +164,6 @@ namespace VoxIA.Services
                                 }
                             }
                         };
-                        if (model.IndexOf("gpt-oss", StringComparison.OrdinalIgnoreCase) >= 0)
-                        {
-                            payload["reasoning_effort"] = "low";
-                        }
 
                         var serializer = new JavaScriptSerializer();
                         serializer.MaxJsonLength = int.MaxValue;
@@ -104,81 +177,125 @@ namespace VoxIA.Services
                         if (!response.IsSuccessStatusCode)
                         {
                             Logger.LogWarning(string.Format("Groq LLM API returned HTTP {0}: {1}", code, responseBody));
-                            if (code == 429 || code >= 500)
+                            if (code == 429 || code == 413 || code >= 500)
                             {
-                                LastIssue = code == 429 ? "limite de uso da Groq atingido" : "servidor da Groq instável";
-                                if (attempt < MaxAttempts) await Task.Delay(1500 * attempt);
-                                continue;
+                                issue = code >= 500 ? "servidor da Groq instável" : "limite de uso da Groq atingido";
+                                // 413 = pedido maior que o limite por minuto: pede menos tokens de saída
+                                if (code == 413) maxTokens = Math.Max(1024, maxTokens / 2);
+                                waitMs = RetryWaitMs(response, responseBody, attempt);
                             }
-                            LastIssue = (code == 401 || code == 403) ? "chave da Groq recusada" : "erro " + code + " da Groq";
-                            return rawText;
+                            else
+                            {
+                                issue = (code == 401 || code == 403) ? "chave da Groq recusada" : "erro " + code + " da Groq";
+                                break;
+                            }
                         }
+                        else
+                        {
+                            var dict = serializer.Deserialize<Dictionary<string, object>>(responseBody);
+                            var choices = (dict != null && dict.ContainsKey("choices")) ? dict["choices"] as System.Collections.ArrayList : null;
+                            var firstChoice = (choices != null && choices.Count > 0) ? choices[0] as Dictionary<string, object> : null;
+                            string finishReason = (firstChoice != null && firstChoice.ContainsKey("finish_reason") && firstChoice["finish_reason"] != null)
+                                ? firstChoice["finish_reason"].ToString() : "";
+                            var msg = (firstChoice != null && firstChoice.ContainsKey("message")) ? firstChoice["message"] as Dictionary<string, object> : null;
+                            string corrected = (msg != null && msg.ContainsKey("content") && msg["content"] != null) ? msg["content"].ToString() : "";
 
-                        var dict = serializer.Deserialize<Dictionary<string, object>>(responseBody);
-                        var choices = (dict != null && dict.ContainsKey("choices")) ? dict["choices"] as System.Collections.ArrayList : null;
-                        var firstChoice = (choices != null && choices.Count > 0) ? choices[0] as Dictionary<string, object> : null;
-                        if (firstChoice == null)
-                        {
-                            LastIssue = "resposta vazia da IA";
-                            continue;
+                            if (finishReason == "length")
+                            {
+                                Logger.LogWarning(string.Format("LLM output was truncated (max_tokens={0}). Retrying with more room.", maxTokens));
+                                issue = "resposta da IA cortada (texto longo demais)";
+                                maxTokens = Math.Min(12000, maxTokens * 2);
+                            }
+                            else if (string.IsNullOrWhiteSpace(corrected))
+                            {
+                                issue = "resposta vazia da IA";
+                            }
+                            else
+                            {
+                                LastIssue = null;
+                                corrected = CleanOutput(corrected, rawText);
+                                if (LastIssue != null)
+                                {
+                                    // a trava anti-resposta já devolveu a pergunta ditada
+                                    return new SegmentResult { Text = corrected, Issue = LastIssue };
+                                }
+                                if (mode == CorrectionMode.SingleLine)
+                                {
+                                    corrected = Regex.Replace(corrected, @"\s*[\r\n]+\s*", " ").Trim();
+                                }
+                                if (EchoesContext(corrected, rawText, contextText))
+                                {
+                                    Logger.LogWarning("LLM output repeated the document context.");
+                                    issue = "a IA repetiu o texto que já estava no documento";
+                                    strict = true;
+                                }
+                                else
+                                {
+                                    double coverage = checkCoverage ? TranscriptGuards.WordCoverage(rawText, corrected) : 1.0;
+                                    if (coverage > bestCoverage)
+                                    {
+                                        best = corrected;
+                                        bestCoverage = coverage;
+                                    }
+                                    if (coverage >= minCoverage)
+                                    {
+                                        Logger.LogInfo(string.Format("Groq LLM text correction completed (words kept: {0:P0}).", coverage));
+                                        return new SegmentResult { Text = corrected, Issue = null };
+                                    }
+                                    Logger.LogWarning(string.Format("LLM left out part of the dictation (words kept: {0:P0}). Asking again.", coverage));
+                                    issue = "a IA deixou de fora partes do texto";
+                                    if (strict) break; // já pediu de novo uma vez
+                                    strict = true;
+                                }
+                            }
                         }
-
-                        string finishReason = (firstChoice.ContainsKey("finish_reason") && firstChoice["finish_reason"] != null)
-                            ? firstChoice["finish_reason"].ToString() : "";
-                        // Resposta cortada é detectada pela própria Groq (finish_reason = "length"). Não há
-                        // limite de tamanho mínimo: o texto corrigido pode ficar menor que o ditado, e o
-                        // Histórico guarda a transcrição original de qualquer forma.
-                        if (finishReason == "length")
-                        {
-                            Logger.LogWarning(string.Format("LLM output was truncated (max_tokens={0}). Retrying with more room.", maxTokens));
-                            LastIssue = "resposta da IA cortada (texto longo demais)";
-                            maxTokens = Math.Min(16000, maxTokens * 2);
-                            continue;
-                        }
-
-                        var msg = firstChoice.ContainsKey("message") ? firstChoice["message"] as Dictionary<string, object> : null;
-                        string corrected = (msg != null && msg.ContainsKey("content") && msg["content"] != null) ? msg["content"].ToString() : "";
-                        if (string.IsNullOrWhiteSpace(corrected))
-                        {
-                            LastIssue = "resposta vazia da IA";
-                            continue;
-                        }
-
-                        corrected = CleanOutput(corrected, rawText);
-                        if (LastIssue != null) return corrected; // a trava anti-resposta já devolveu a pergunta ditada
-
-                        if (mode == CorrectionMode.SingleLine)
-                        {
-                            corrected = Regex.Replace(corrected, @"\s*[\r\n]+\s*", " ").Trim();
-                        }
-                        if (EchoesContext(corrected, rawText, contextText))
-                        {
-                            Logger.LogWarning("LLM output repeated the document context. Using raw transcript.");
-                            LastIssue = "a IA repetiu o texto que já estava no documento";
-                            return rawText;
-                        }
-                        if (mode == CorrectionMode.Paragraphs && corrected.Length > 500 && corrected.IndexOf('\n') < 0)
-                        {
-                            Logger.LogWarning("Long LLM output came back without paragraph breaks.");
-                        }
-                        Logger.LogInfo("Groq LLM text correction completed successfully.");
-                        LastIssue = null;
-                        return corrected;
                     }
                 }
                 catch (Exception ex)
                 {
                     Logger.LogError(string.Format("Error in Groq LLM text correction (attempt {0})", attempt), ex);
-                    LastIssue = (ex is TaskCanceledException) ? "a IA demorou demais para responder" : "falha de conexão com a IA";
+                    issue = (ex is TaskCanceledException) ? "a IA demorou demais para responder" : "falha de conexão com a IA";
                     retryAfterError = true;
                 }
                 // O compilador do .NET Framework (C# 5) não aceita await dentro de catch
-                if (retryAfterError && attempt < MaxAttempts) await Task.Delay(1500 * attempt);
+                if (retryAfterError) waitMs = 1500 * attempt;
+                if (waitMs > 0 && attempt < MaxAttempts) await Task.Delay(waitMs);
             }
 
-            if (LastIssue == null) LastIssue = "falha desconhecida na correção";
-            Logger.LogWarning("LLM correction failed (" + LastIssue + "); using raw transcript.");
-            return rawText;
+            // Fica com a melhor resposta se ela não perdeu muita coisa; senão, com o texto ditado
+            if (best != null && bestCoverage >= MinCoverageFallback)
+            {
+                Logger.LogWarning(string.Format("Using the most complete LLM answer (words kept: {0:P0}).", bestCoverage));
+                return new SegmentResult { Text = best, Issue = null };
+            }
+            if (issue == null) issue = "falha desconhecida na correção";
+            Logger.LogWarning("LLM correction failed (" + issue + "); using raw transcript for this part.");
+            return new SegmentResult { Text = rawText.Trim(), Issue = issue };
+        }
+
+        /// <summary>Espera antes de tentar de novo: o tempo que a Groq pede (retry-after), até 20 s.</summary>
+        private static int RetryWaitMs(HttpResponseMessage response, string body, int attempt)
+        {
+            double seconds = -1;
+            try
+            {
+                if (response.Headers.RetryAfter != null)
+                {
+                    if (response.Headers.RetryAfter.Delta.HasValue) seconds = response.Headers.RetryAfter.Delta.Value.TotalSeconds;
+                }
+                if (seconds < 0)
+                {
+                    Match m = Regex.Match(body ?? "", @"try again in (?:(\d+)m)?([\d.]+)s", RegexOptions.IgnoreCase);
+                    if (m.Success)
+                    {
+                        double min = m.Groups[1].Success ? double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) : 0;
+                        seconds = min * 60 + double.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+                    }
+                }
+            }
+            catch { seconds = -1; }
+            if (seconds < 0) return 2000 * attempt;
+            return (int)Math.Max(1000, Math.Min(20000, seconds * 1000 + 500));
         }
 
         private static string BuildUserMessage(string rawText, string contextText, CorrectionMode mode)
@@ -281,7 +398,7 @@ namespace VoxIA.Services
             }
 
             // 4. Strip trailing subtitle credits / creator signatures
-            text = Regex.Replace(text, @"(?i)(?:legendas?\s*(?:por|de|feitas?\s*por)?|transcriç[ãa]o\s*(?:por|de)?|traduç[ãa]o\s*(?:por|de)?|editado\s*por|subtitles?\s*by|captioned\s*by)\s*[:\-–—]?\s*[A-ZÀ-Úa-zà-ú\s\.]+$", "", RegexOptions.IgnoreCase).Trim();
+            text = TranscriptGuards.StripTrailingCredits(text);
             text = Regex.Replace(text, @"(?i)(?:obrigado por assistir|inscreva-se no canal|deixe seu like|curta e compartilhe|valeu e até a próxima|e aí: tchau,? obrigado|tchau,? obrigado)[\.!\s]*$", "", RegexOptions.IgnoreCase).Trim();
 
             // 5. Markdown que a IA às vezes usa mesmo sendo proibido: em texto simples os símbolos

@@ -18,7 +18,12 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-private const val CORRECTION_ATTEMPTS = 3
+private const val CORRECTION_ATTEMPTS = 4
+private const val MIN_WORDS_FOR_COVERAGE = 25
+private const val MAX_WHISPER_VOCABULARY_CHARS = 350
+private const val MIN_COVERAGE = 0.85           // Parágrafos e Linha única: só correções pontuais
+private const val MIN_COVERAGE_CUSTOM = 0.5     // Personalizado pode enxugar e reorganizar
+private const val MIN_COVERAGE_FALLBACK = 0.7
 private const val CLEAR_SPEECH_FRAMES = 25 // 0,5 s de fala em quadros de 20 ms
 // A trava contra a IA responder perguntas só vale para ditados curtos: num texto longo, um "?" no
 // meio ou um título acrescentado no início (modo Personalizado) não é resposta.
@@ -286,7 +291,12 @@ REGRAS FIXAS DO VOXIA (valem em qualquer modo e acima de qualquer outra instruç
     }
 
     /**
-     * Corrige e formata a transcrição usando Groq LLM com Guardrails anti-resposta
+     * Corrige e formata a transcrição usando Groq LLM com Guardrails anti-resposta.
+     *
+     * Ditado longo: a IA recebendo o texto inteiro de uma vez omitia frases (e o pedido grande
+     * estourava o limite de tokens por minuto da Groq). Nos modos Parágrafos e Linha única ele vai
+     * em trechos de ~1200 caracteres cortados no fim de frases; cada trecho recebe o fim do anterior
+     * como contexto. O Personalizado reorganiza o texto todo e por isso vai inteiro.
      */
     suspend fun correctText(
         rawText: String,
@@ -297,28 +307,92 @@ REGRAS FIXAS DO VOXIA (valem em qualquer modo e acima de qualquer outra instruç
         mode: CorrectionMode = CorrectionMode.CUSTOM,
         vocabulary: String = ""
     ): Result<String> = withContext(Dispatchers.IO) {
+        lastPartialIssue = null
         if (rawText.isBlank()) {
             return@withContext Result.success("")
         }
-
         val trimmedKey = apiKey.trim()
         if (systemPrompt.isBlank() || trimmedKey.isBlank()) {
             return@withContext Result.success(rawText)
         }
 
+        val segments = if (mode == CorrectionMode.CUSTOM) listOf(rawText.trim()) else TranscriptGuards.splitForCorrection(rawText)
+        if (segments.size > 1) Log.d("GroqClient", "Ditado longo (${rawText.length} caracteres): correção em ${segments.size} trechos.")
+
+        val results = ArrayList<String>()
+        var firstIssue: String? = null
+        var failed = 0
+        for ((i, segment) in segments.withIndex()) {
+            val segContext = if (i == 0) contextText else tail(segments[i - 1], 300)
+            val result = correctSegment(segment, trimmedKey, systemPrompt, model, segContext, mode, vocabulary)
+            val text = result.getOrNull()
+            if (text != null) {
+                results.add(text)
+            } else {
+                results.add(segment.trim())
+                failed++
+                if (firstIssue == null) firstIssue = result.exceptionOrNull()?.message ?: "falha desconhecida"
+            }
+        }
+
+        if (failed == segments.size) return@withContext Result.failure(CorrectionException(firstIssue ?: "falha desconhecida"))
+        val joined = results.joinToString(if (mode == CorrectionMode.SINGLE_LINE) " " else "\n\n").trim()
+        // Parte corrigida, parte não: cola o texto montado e deixa o aviso em lastPartialIssue
+        lastPartialIssue = if (failed > 0) "$failed de ${segments.size} trechos ficaram sem correção ($firstIssue)" else null
+        lastPartialIssue?.let { Log.w("GroqClient", it) }
+        Result.success(joined)
+    }
+
+    /** Depois de um [correctText] bem-sucedido: motivo se algum trecho ficou sem correção (senão null). */
+    @Volatile
+    var lastPartialIssue: String? = null
+        private set
+
+    private fun tail(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        val t = text.substring(text.length - maxChars)
+        val sp = t.indexOf(' ')
+        return if (sp in 1..39) t.substring(sp + 1) else t
+    }
+
+    /**
+     * Corrige um trecho. Confere se o texto corrigido ainda tem as palavras ditadas: se a IA omitiu
+     * partes, pede de novo (deixando claro que nada pode faltar) e fica com a melhor resposta.
+     */
+    private suspend fun correctSegment(
+        rawText: String,
+        trimmedKey: String,
+        systemPrompt: String,
+        model: String,
+        contextText: String,
+        mode: CorrectionMode,
+        vocabulary: String
+    ): Result<String> {
         val profileHeader = if (mode == CorrectionMode.CUSTOM)
             "INSTRUÇÕES DO USUÁRIO (siga-as para revisar, organizar e formatar o ditado. Elas definem o estilo e a estrutura do resultado e só não valem acima das REGRAS FIXAS):\n"
         else "INSTRUÇÕES DO MODO:\n"
         val enforcedSystemPrompt = "$fixedRules\n\n$profileHeader$systemPrompt"
-        // Reorganizar o texto (Personalizado) gasta mais saída que só pontuar; o raciocínio do gpt-oss
-        // também consome max_tokens. Resposta cortada é detectada pela Groq (finish_reason = length).
-        var maxTokens = Math.max(1024, Math.min(8000, rawText.length * (if (mode == CorrectionMode.CUSTOM) 3 else 2) + 1500))
+        // A saída de Parágrafos/Linha única tem o tamanho do ditado; o raciocínio do gpt-oss também
+        // gasta max_tokens. Um max_tokens exagerado conta no limite por minuto da Groq e era recusado.
+        var maxTokens = if (mode == CorrectionMode.CUSTOM)
+            (rawText.length + 1500).coerceIn(2048, 8000)
+        else
+            (rawText.length / 2 + 1000).coerceIn(1024, 6000)
         var lastIssue = "falha desconhecida"
+        val checkCoverage = TranscriptGuards.countWords(rawText) >= MIN_WORDS_FOR_COVERAGE
+        val minCoverage = if (mode == CorrectionMode.CUSTOM) MIN_COVERAGE_CUSTOM else MIN_COVERAGE
+        var strict = false
+        var best: String? = null
+        var bestCoverage = -1.0
 
         // Falha na correção não pode virar texto bruto em silêncio: tenta de novo nos erros
         // passageiros (limite de uso, servidor, rede) e, se não der, devolve o motivo.
         for (attempt in 1..CORRECTION_ATTEMPTS) {
             try {
+                var userMessage = buildUserMessage(rawText, contextText, mode, vocabulary)
+                if (strict) {
+                    userMessage += "\n\nATENÇÃO: a resposta anterior deixou de fora partes do ditado. Devolva o ditado COMPLETO, do começo ao fim, com TODAS as frases e informações ditadas."
+                }
                 val jsonBody = JsonObject().apply {
                     addProperty("model", model)
                     addProperty("temperature", 0.0)
@@ -334,7 +408,7 @@ REGRAS FIXAS DO VOXIA (valem em qualquer modo e acima de qualquer outra instruç
                         })
                         add(JsonObject().apply {
                             addProperty("role", "user")
-                            addProperty("content", buildUserMessage(rawText, contextText, mode, vocabulary))
+                            addProperty("content", userMessage)
                         })
                     }
                     add("messages", messages)
@@ -353,13 +427,15 @@ REGRAS FIXAS DO VOXIA (valem em qualquer modo e acima de qualquer outra instruç
                 if (!response.isSuccessful) {
                     Log.w("GroqClient", "LLM Correction HTTP Error ${response.code} (tentativa $attempt): $bodyString")
                     lastIssue = when (response.code) {
-                        429 -> "limite de uso da Groq atingido"
+                        429, 413 -> "limite de uso da Groq atingido"
                         401, 403 -> "chave da Groq recusada"
                         in 500..599 -> "servidor da Groq instável"
                         else -> "erro ${response.code} da Groq"
                     }
-                    if (response.code == 429 || response.code >= 500) {
-                        delay(retryDelayMs(response.header("retry-after"), attempt))
+                    if (response.code == 429 || response.code == 413 || response.code >= 500) {
+                        // 413 = pedido maior que o limite por minuto: pede menos tokens de saída
+                        if (response.code == 413) maxTokens = Math.max(1024, maxTokens / 2)
+                        if (attempt < CORRECTION_ATTEMPTS) delay(retryDelayMs(response.header("retry-after"), bodyString, attempt))
                         continue
                     }
                     break
@@ -377,7 +453,7 @@ REGRAS FIXAS DO VOXIA (valem em qualquer modo e acima de qualquer outra instruç
                     // O raciocínio do modelo também consome max_tokens: tenta de novo com folga maior
                     Log.w("GroqClient", "Saída da LLM truncada (max_tokens=$maxTokens). Tentando com mais espaço.")
                     lastIssue = "resposta da IA cortada"
-                    maxTokens = Math.min(16000, maxTokens * 2)
+                    maxTokens = Math.min(12000, maxTokens * 2)
                     continue
                 }
                 val message = firstChoice.getAsJsonObject("message")
@@ -389,38 +465,66 @@ REGRAS FIXAS DO VOXIA (valem em qualquer modo e acima de qualquer outra instruç
                 questionGuardTriggered = false
                 var cleaned = cleanOutput(content, rawText)
                 if (questionGuardTriggered) {
-                    return@withContext Result.failure(CorrectionException("a IA tentou responder a pergunta ditada; foi mantida a pergunta"))
+                    return Result.failure(CorrectionException("a IA tentou responder a pergunta ditada; foi mantida a pergunta"))
                 }
                 if (mode == CorrectionMode.SINGLE_LINE) {
                     cleaned = cleaned.replace(Regex("\\s*[\\r\\n]+\\s*"), " ").trim()
                 }
                 if (echoesContext(cleaned, rawText, contextText)) {
-                    Log.w("GroqClient", "Saída da LLM repetiu o contexto do campo. Usando texto bruto.")
-                    return@withContext Result.failure(CorrectionException("a IA repetiu o texto do campo"))
+                    Log.w("GroqClient", "Saída da LLM repetiu o contexto do campo.")
+                    lastIssue = "a IA repetiu o texto do campo"
+                    strict = true
+                    continue
                 }
-                // Sem limite de tamanho mínimo: o texto corrigido pode ficar menor que o ditado.
-                return@withContext Result.success(if (cleaned.isNotBlank()) cleaned else rawText)
+                if (cleaned.isBlank()) {
+                    lastIssue = "resposta vazia da IA"
+                    continue
+                }
+                val coverage = if (checkCoverage) TranscriptGuards.wordCoverage(rawText, cleaned) else 1.0
+                if (coverage > bestCoverage) {
+                    best = cleaned
+                    bestCoverage = coverage
+                }
+                if (coverage >= minCoverage) return Result.success(cleaned)
+                Log.w("GroqClient", "A IA deixou de fora parte do ditado (palavras mantidas: ${(coverage * 100).toInt()}%). Pedindo de novo.")
+                lastIssue = "a IA deixou de fora partes do texto"
+                if (strict) break // já pediu de novo uma vez
+                strict = true
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e("GroqClient", "Falha na correção de texto (tentativa $attempt)", e)
                 lastIssue = if (e is java.io.InterruptedIOException) "a IA demorou demais" else "falha de conexão"
-                if (attempt < CORRECTION_ATTEMPTS) delay(retryDelayMs(null, attempt))
+                if (attempt < CORRECTION_ATTEMPTS) delay(retryDelayMs(null, null, attempt))
             }
         }
-        Result.failure(CorrectionException(lastIssue))
+        // Fica com a melhor resposta se ela não perdeu muita coisa; senão, com o texto ditado
+        val kept = best
+        if (kept != null && bestCoverage >= MIN_COVERAGE_FALLBACK) {
+            Log.w("GroqClient", "Usando a resposta mais completa da IA (palavras mantidas: ${(bestCoverage * 100).toInt()}%).")
+            return Result.success(kept)
+        }
+        return Result.failure(CorrectionException(lastIssue))
     }
 
-    /** Espera antes de nova tentativa: respeita o retry-after da Groq até 8 s. */
-    private fun retryDelayMs(retryAfter: String?, attempt: Int): Long {
-        val seconds = retryAfter?.toDoubleOrNull()
-        return if (seconds != null) (seconds * 1000).toLong().coerceIn(500, 8000) else 1500L * attempt
+    /** Espera antes de nova tentativa: o tempo que a Groq pede (retry-after ou "try again in"), até 20 s. */
+    private fun retryDelayMs(retryAfter: String?, body: String?, attempt: Int): Long {
+        var seconds = retryAfter?.toDoubleOrNull()
+        if (seconds == null && body != null) {
+            val m = Regex("try again in (?:(\\d+)m)?([\\d.]+)s", RegexOption.IGNORE_CASE).find(body)
+            if (m != null) {
+                val min = m.groupValues[1].toDoubleOrNull() ?: 0.0
+                seconds = m.groupValues[2].toDoubleOrNull()?.let { it + min * 60 }
+            }
+        }
+        return if (seconds != null) (seconds * 1000 + 500).toLong().coerceIn(1000, 20000) else 2000L * attempt
     }
 
     /**
      * O Whisper se apoia no FINAL do prompt, então o texto já escrito no campo vai por último.
      */
-    private fun buildWhisperPrompt(vocabulary: String, contextText: String): String {
+    private fun buildWhisperPrompt(vocabularyIn: String, contextText: String): String {
+        val vocabulary = limitVocabulary(vocabularyIn)
         val base = if (vocabulary.isNotBlank()) {
             "Ditado por voz em português brasileiro sem legendas. Vocabulário: $vocabulary"
         } else {
@@ -431,6 +535,18 @@ REGRAS FIXAS DO VOXIA (valem em qualquer modo e acima de qualquer outra instruç
         val firstSpace = tail.indexOf(' ')
         if (contextText.length > 220 && firstSpace in 1..39) tail = tail.substring(firstSpace + 1)
         return "$base $tail"
+    }
+
+    /**
+     * O prompt do Whisper tem no máximo 224 tokens e o que passa disso é descartado do começo.
+     * Um dicionário grande empurrava para fora o texto anterior (que dá continuidade entre os
+     * blocos) e fazia o Whisper "ouvir" termos do vocabulário que não foram ditos.
+     */
+    private fun limitVocabulary(vocabulary: String): String {
+        if (vocabulary.length <= MAX_WHISPER_VOCABULARY_CHARS) return vocabulary
+        val cut = vocabulary.substring(0, MAX_WHISPER_VOCABULARY_CHARS)
+        val comma = cut.lastIndexOf(',')
+        return if (comma > 0) cut.substring(0, comma) else cut
     }
 
     private fun isPromptEcho(transcript: String, contextText: String): Boolean {
@@ -504,10 +620,13 @@ REGRAS FIXAS DO VOXIA (valem em qualquer modo e acima de qualquer outra instruç
         }
 
         // 3. Remove créditos finais de legenda
-        text = text.replace(Regex("""(?i)(?:legendas?\s*(?:por|de|feitas?\s*por)?|transcriç[ãa]o\s*(?:por|de)?|traduç[ãa]o\s*(?:por|de)?|editado\s*por|subtitles?\s*by|captioned\s*by)\s*[:\-–—]?\s*[A-ZÀ-Úa-zà-ú\s\.]+$"""), "").trim()
+        text = TranscriptGuards.stripTrailingCredits(text)
 
         // 4. Remove frases finais de vídeos/YouTube
         text = text.replace(Regex("""(?i)(?:obrigado por assistir|inscreva-se no canal|deixe seu like|curta e compartilhe|valeu e até a próxima|e aí: tchau,? obrigado|tchau,? obrigado)[\.!\s]*$"""), "").trim()
+
+        // 5. Laços de repetição do Whisper (o mesmo trecho várias vezes seguidas)
+        text = TranscriptGuards.collapseRepetitions(text)
 
         return text
     }
@@ -547,7 +666,7 @@ REGRAS FIXAS DO VOXIA (valem em qualquer modo e acima de qualquer outra instruç
         }
 
         // 4. Remove créditos e encerramentos
-        text = text.replace(Regex("""(?i)(?:legendas?\s*(?:por|de|feitas?\s*por)?|transcriç[ãa]o\s*(?:por|de)?|traduç[ãa]o\s*(?:por|de)?|editado\s*por|subtitles?\s*by|captioned\s*by)\s*[:\-–—]?\s*[A-ZÀ-Úa-zà-ú\s\.]+$"""), "").trim()
+        text = TranscriptGuards.stripTrailingCredits(text)
         text = text.replace(Regex("""(?i)(?:obrigado por assistir|inscreva-se no canal|deixe seu like|curta e compartilhe|valeu e até a próxima|e aí: tchau,? obrigado|tchau,? obrigado)[\.!\s]*$"""), "").trim()
 
         // 5. Markdown que a IA às vezes usa mesmo sendo proibido: em texto simples os símbolos
