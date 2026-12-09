@@ -97,6 +97,7 @@ namespace VoxIA
             RetryService.OnProcessingCompleted += OnProcessingSuccess;
             RetryService.OnProcessingFailed += OnProcessingFailure;
             RetryService.OnCorrectionWarning += OnCorrectionWarning;
+            RetryService.OnTranscriptionWarning += OnTranscriptionWarning;
 
             if (SettingsService.Current.AutoStartWithWindows)
             {
@@ -443,7 +444,8 @@ namespace VoxIA
 
             // CRITICAL RULE: Save recording to persistent queue BEFORE any network upload attempt!
             var queueItem = PendingAudioRepository.AddRecording(filePath, durationSec, _activeTargetContext,
-                prefix, _audioRecorder.LastRecordingWasSilent, _audioRecorder.LastSpeechFrames);
+                prefix, _audioRecorder.LastRecordingWasSilent, _audioRecorder.LastSpeechFrames,
+                partial != null ? partial.Suspects : null);
             UpdatePendingBadge();
 
             // Process item through async queue worker
@@ -468,6 +470,19 @@ namespace VoxIA
         {
             ShowNotification("Texto colado sem a correção da IA",
                 "Foi usado o texto da transcrição, sem revisão nem formatação. Motivo: " + reason + ".");
+        }
+
+        /// <summary>
+        /// Possível trecho engolido pelo Whisper. Aparece mesmo com as notificações desligadas: é o
+        /// aviso que permite conferir só aquele trecho em vez de reler o ditado inteiro.
+        /// </summary>
+        private void OnTranscriptionWarning(string where)
+        {
+            if (_notifyIcon == null) return;
+            _balloonIsUpdate = false;
+            string text = "Pode ter faltado texto (poucas palavras para o tempo de fala). " + where;
+            if (text.Length > 250) text = text.Substring(0, 249) + "…"; // o balão do Windows aceita até 255
+            _notifyIcon.ShowBalloonTip(8000, "Confira um trecho do ditado", text, ToolTipIcon.Warning);
         }
 
         private void OnProcessingFailure(string error)

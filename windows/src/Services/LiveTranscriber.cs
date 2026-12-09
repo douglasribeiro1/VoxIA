@@ -21,6 +21,8 @@ namespace VoxIA.Services
         {
             public int CommittedSamples;
             public string Text;
+            /// <summary>Trechos que ficaram com texto de menos para a fala (ver TranscriptGuards.LooksIncomplete).</summary>
+            public List<string> Suspects;
         }
 
         private const int PollMs = 1000;
@@ -29,6 +31,7 @@ namespace VoxIA.Services
         private readonly AudioRecorder _recorder;
         private readonly string _fieldContext;
         private readonly StringBuilder _text = new StringBuilder();
+        private readonly List<string> _suspects = new List<string>();
         private volatile bool _stopRequested;
         private volatile bool _failed;
         private int _committedSamples;
@@ -75,9 +78,12 @@ namespace VoxIA.Services
                         byte[] toSend = (prep.Changed && SettingsService.Current.EnableAudioPreprocessing) ? prep.Pcm : chunk;
                         string promptContext = _text.Length == 0 ? _fieldContext : _text.ToString();
                         string piece;
+                        bool suspect;
                         try
                         {
-                            piece = await TranscriptionService.TranscribeLiveChunkAsync(toSend, sampleRate, promptContext, prep.SpeechFrames);
+                            var checkedPiece = await TranscriptionService.TranscribeLiveChunkCheckedAsync(toSend, sampleRate, promptContext, prep.SpeechFrames);
+                            piece = checkedPiece.Text;
+                            suspect = checkedPiece.Suspect;
                         }
                         catch (Exception ex)
                         {
@@ -86,6 +92,13 @@ namespace VoxIA.Services
                             break;
                         }
                         piece = (piece ?? "").Trim();
+                        if (suspect)
+                        {
+                            lock (_text)
+                            {
+                                TranscriptionService.AddSuspect(_suspects, piece, _text.ToString());
+                            }
+                        }
                         if (piece.Length > 0)
                         {
                             lock (_text)
@@ -127,7 +140,7 @@ namespace VoxIA.Services
             if (_failed || _committedSamples == 0) return null;
             lock (_text)
             {
-                return new Partial { CommittedSamples = _committedSamples, Text = _text.ToString() };
+                return new Partial { CommittedSamples = _committedSamples, Text = _text.ToString(), Suspects = new List<string>(_suspects) };
             }
         }
 

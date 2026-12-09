@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -14,6 +15,11 @@ namespace VoxIA.Services
         public static event Action<string> OnProcessingFailed;
         /// <summary>O texto foi colado, mas sem a correção da IA (o argumento diz o motivo).</summary>
         public static event Action<string> OnCorrectionWarning;
+        /// <summary>
+        /// O texto foi colado, mas algum trecho ficou com palavras de menos para a fala gravada,
+        /// mesmo depois de reenviado (o argumento diz onde conferir).
+        /// </summary>
+        public static event Action<string> OnTranscriptionWarning;
 
         public static void Start()
         {
@@ -52,9 +58,10 @@ namespace VoxIA.Services
                 PendingAudioRepository.UpdateStatus(item.Id, AudioQueueStatus.TRANSCRIBING);
                 string fieldContext = item.TargetContext != null ? item.TargetContext.ContextText : null;
                 string prefix = item.PrefixText ?? "";
+                var suspects = item.SuspectNotes != null ? new List<string>(item.SuspectNotes) : new List<string>();
                 string tailText = item.AudioIsSilent
                     ? ""
-                    : await TranscriptionService.TranscribeAudioAsync(item.FilePath, null, fieldContext, prefix, item.SpeechFrames == 0 ? -1 : item.SpeechFrames);
+                    : await TranscriptionService.TranscribeAudioAsync(item.FilePath, null, fieldContext, prefix, item.SpeechFrames == 0 ? -1 : item.SpeechFrames, suspects);
                 string rawText = TranscriptionService.JoinText(prefix, tailText);
                 if (prefix.Length > 0)
                 {
@@ -108,6 +115,8 @@ namespace VoxIA.Services
                 AudioFeedbackService.PlaySuccessBeep();
                 if (correctionIssue != null && OnCorrectionWarning != null)
                     OnCorrectionWarning(correctionIssue);
+                if (suspects.Count > 0 && OnTranscriptionWarning != null)
+                    OnTranscriptionWarning(DescribeSuspects(suspects));
                 if (OnProcessingCompleted != null)
                     OnProcessingCompleted(rawText, finalText);
 
@@ -138,6 +147,12 @@ namespace VoxIA.Services
                     _isProcessing = false;
                 }
             }
+        }
+
+        private static string DescribeSuspects(List<string> suspects)
+        {
+            if (suspects.Count == 1) return "Confira " + suspects[0] + ".";
+            return string.Format("Confira {0} trechos: {1}.", suspects.Count, string.Join("; ", suspects.ToArray()));
         }
 
         private static async void TimerCallback(object state)

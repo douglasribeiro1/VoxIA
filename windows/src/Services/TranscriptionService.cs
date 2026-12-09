@@ -30,7 +30,16 @@ namespace VoxIA.Services
         /// deste ditado); ele serve de prompt no lugar do texto do campo. Devolve só o texto deste arquivo.
         /// <paramref name="speechFrames"/> = quadros de 20 ms com fala (-1 = não medido).
         /// </summary>
-        public static async Task<string> TranscribeAudioAsync(string audioFilePath, string modelOverride, string contextText, string prefixText, int speechFrames)
+        public static Task<string> TranscribeAudioAsync(string audioFilePath, string modelOverride, string contextText, string prefixText, int speechFrames)
+        {
+            return TranscribeAudioAsync(audioFilePath, modelOverride, contextText, prefixText, speechFrames, null);
+        }
+
+        /// <summary>
+        /// <paramref name="suspects"/> (opcional) recebe a descrição de cada trecho que continuou com
+        /// texto de menos para a fala mesmo depois de reenviado (ver <see cref="TranscriptGuards.LooksIncomplete"/>).
+        /// </summary>
+        public static async Task<string> TranscribeAudioAsync(string audioFilePath, string modelOverride, string contextText, string prefixText, int speechFrames, List<string> suspects)
         {
             string vocabulary = DictionaryService.GetVocabularyTerms();
             string firstContext = string.IsNullOrWhiteSpace(prefixText) ? contextText : prefixText.Trim();
@@ -54,15 +63,26 @@ namespace VoxIA.Services
             if (parts.Count == 0)
             {
                 string prompt = BuildPrompt(vocabulary, firstContext);
-                string rawText = await SendToWhisperAsync(audioFilePath, model, apiKey, prompt);
-                string cleaned = SanitizeWhisperText(rawText);
-                if (IsPromptEcho(cleaned, firstContext) || IsVocabularyEcho(cleaned, vocabulary, speechFrames))
-                {
-                    Logger.LogInfo("Whisper returned only the context or vocabulary it was given (no real speech). Discarding.");
-                    return string.Empty;
-                }
-                Logger.LogInfo(string.Format("Groq Whisper transcription success (raw: {0} chars, cleaned: {1} chars).", rawText.Length, cleaned.Length));
-                return cleaned;
+                byte[] fileBytes = File.ReadAllBytes(audioFilePath);
+                string fileName = Path.GetFileName(audioFilePath);
+                string mime = AudioEncoderService.GetMimeType(audioFilePath);
+                CheckedPiece whole = await SendCheckedAsync(
+                    p => SendBytesToWhisperAsync(fileBytes, fileName, mime, model, apiKey, p),
+                    prompt, BuildPrompt(vocabulary, null),
+                    raw =>
+                    {
+                        string c = SanitizeWhisperText(raw);
+                        if (IsPromptEcho(c, firstContext) || IsVocabularyEcho(c, vocabulary, speechFrames))
+                        {
+                            Logger.LogInfo("Whisper returned only the context or vocabulary it was given (no real speech). Discarding.");
+                            return string.Empty;
+                        }
+                        return c;
+                    },
+                    speechFrames, "Whisper (whole file)");
+                if (whole.Suspect) AddSuspect(suspects, whole.Text, prefixText);
+                Logger.LogInfo(string.Format("Groq Whisper transcription success ({0} chars).", whole.Text.Length));
+                return whole.Text;
             }
 
             // Blocks are sent one after the other; each one gets the end of the text so far
@@ -73,13 +93,25 @@ namespace VoxIA.Services
                 string soFar = sb.ToString();
                 string promptContext = soFar.Length == 0 ? firstContext : JoinText(prefixText, soFar);
                 string prompt = BuildPrompt(vocabulary, promptContext);
-                string piece = TranscriptGuards.CollapseRepetitions(StripSoundTags(await SendToWhisperAsync(parts[i], model, apiKey, prompt)));
-                if (IsPromptEcho(piece, promptContext))
-                {
-                    Logger.LogInfo(string.Format("Whisper block {0}/{1} only repeated its prompt; ignored.", i + 1, parts.Count));
-                    continue;
-                }
-                Logger.LogInfo(string.Format("Whisper block {0}/{1}: {2} chars.", i + 1, parts.Count, piece.Length));
+                string partPath = parts[i];
+                string label = string.Format("Whisper block {0}/{1}", i + 1, parts.Count);
+                CheckedPiece checkedPiece = await SendCheckedAsync(
+                    p => SendToWhisperAsync(partPath, model, apiKey, p),
+                    prompt, BuildPrompt(vocabulary, null),
+                    raw =>
+                    {
+                        string c = TranscriptGuards.CollapseRepetitions(StripSoundTags(raw));
+                        if (IsPromptEcho(c, promptContext))
+                        {
+                            Logger.LogInfo(label + " only repeated its prompt; ignored.");
+                            return string.Empty;
+                        }
+                        return c;
+                    },
+                    AudioChunker.GetPartSpeechFrames(partPath), label);
+                string piece = checkedPiece.Text;
+                if (checkedPiece.Suspect) AddSuspect(suspects, piece, JoinText(prefixText, soFar));
+                Logger.LogInfo(string.Format("{0}: {1} chars.", label, piece.Length));
                 if (piece.Length == 0) continue;
                 if (sb.Length > 0) sb.Append(' ');
                 sb.Append(piece);
@@ -97,6 +129,13 @@ namespace VoxIA.Services
         /// </summary>
         public static async Task<string> TranscribeLiveChunkAsync(byte[] pcm, int sampleRate, string promptContext, int speechFrames)
         {
+            CheckedPiece r = await TranscribeLiveChunkCheckedAsync(pcm, sampleRate, promptContext, speechFrames);
+            return r.Text;
+        }
+
+        /// <summary>Como <see cref="TranscribeLiveChunkAsync"/>, dizendo também se o bloco ficou com texto de menos.</summary>
+        public static async Task<CheckedPiece> TranscribeLiveChunkCheckedAsync(byte[] pcm, int sampleRate, string promptContext, int speechFrames)
+        {
             string apiKey = SecureCredentialService.GetApiKey();
             if (string.IsNullOrEmpty(apiKey))
             {
@@ -105,14 +144,87 @@ namespace VoxIA.Services
             string vocabulary = DictionaryService.GetVocabularyTerms();
             string prompt = BuildPrompt(vocabulary, promptContext);
             byte[] flac = FlacEncoder.Encode(pcm, sampleRate);
-            string piece = StripSoundTags(await SendBytesToWhisperAsync(flac, "bloco.flac", "audio/flac", "whisper-large-v3", apiKey, prompt));
-            piece = SanitizeWhisperText(piece);
-            if (IsPromptEcho(piece, promptContext) || IsVocabularyEcho(piece, vocabulary, speechFrames))
+            return await SendCheckedAsync(
+                p => SendBytesToWhisperAsync(flac, "bloco.flac", "audio/flac", "whisper-large-v3", apiKey, p),
+                prompt, BuildPrompt(vocabulary, null),
+                raw =>
+                {
+                    string piece = SanitizeWhisperText(StripSoundTags(raw));
+                    if (IsPromptEcho(piece, promptContext) || IsVocabularyEcho(piece, vocabulary, speechFrames))
+                    {
+                        Logger.LogInfo("Live block only repeated its prompt; ignored.");
+                        return string.Empty;
+                    }
+                    return piece;
+                },
+                speechFrames, "Live block");
+        }
+
+        /// <summary>Texto de um bloco e se ele continuou curto demais para a fala que tinha.</summary>
+        public class CheckedPiece
+        {
+            public string Text = "";
+            public bool Suspect;
+        }
+
+        /// <summary>
+        /// Manda um bloco ao Whisper e confere se o texto tem palavras suficientes para a fala do áudio.
+        /// Se ficou curto demais (o Whisper pulou frases), manda de novo SEM o texto anterior no prompt:
+        /// esse texto é a causa mais comum do pulo, porque o Whisper acha que aquela parte já foi escrita.
+        /// Fica a versão com mais palavras; se as duas ficarem curtas, o bloco é marcado para conferir.
+        /// </summary>
+        private static async Task<CheckedPiece> SendCheckedAsync(Func<string, Task<string>> send, string prompt, string plainPrompt,
+            Func<string, string> clean, int speechFrames, string label)
+        {
+            var result = new CheckedPiece();
+            result.Text = (clean(await send(prompt)) ?? "").Trim();
+            if (!TranscriptGuards.LooksIncomplete(result.Text, speechFrames)) return result;
+
+            Logger.LogWarning(string.Format("{0}: only {1} words for {2:F1} s of speech; sending again without the previous text in the prompt.",
+                label, TranscriptGuards.CountWords(result.Text), speechFrames * 0.02));
+            string second;
+            try
             {
-                Logger.LogInfo("Live block only repeated its prompt; ignored.");
-                return string.Empty;
+                second = (clean(await send(plainPrompt)) ?? "").Trim();
             }
-            return piece;
+            catch (Exception ex)
+            {
+                // Sem a segunda tentativa, fica a primeira e o bloco vai para conferência
+                Logger.LogWarning(label + ": second attempt failed: " + ex.Message);
+                second = "";
+            }
+            if (TranscriptGuards.CountWords(second) > TranscriptGuards.CountWords(result.Text))
+            {
+                Logger.LogInfo(string.Format("{0}: second attempt kept ({1} words).", label, TranscriptGuards.CountWords(second)));
+                result.Text = second;
+            }
+            result.Suspect = TranscriptGuards.LooksIncomplete(result.Text, speechFrames);
+            if (result.Suspect) Logger.LogWarning(label + ": still short after the second attempt; the user will be asked to check it.");
+            return result;
+        }
+
+        /// <summary>Descreve onde está o trecho a conferir: pelas primeiras palavras dele ou, se veio vazio, pelo que veio antes.</summary>
+        public static void AddSuspect(List<string> suspects, string blockText, string textBefore)
+        {
+            if (suspects == null) return;
+            string start = TranscriptGuards.Snippet(blockText, 6);
+            if (start.Length > 0)
+            {
+                suspects.Add("o trecho que começa com \"" + start + "\"");
+                return;
+            }
+            string before = LastWords(textBefore, 6);
+            suspects.Add(before.Length > 0 ? "logo depois de \"" + before + "\"" : "o começo do ditado");
+        }
+
+        private static string LastWords(string text, int count)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "";
+            string[] tokens = text.Trim().Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (tokens.Length <= count) return string.Join(" ", tokens);
+            string[] last = new string[count];
+            Array.Copy(tokens, tokens.Length - count, last, 0, count);
+            return "…" + string.Join(" ", last);
         }
 
         public static string JoinText(string a, string b)
