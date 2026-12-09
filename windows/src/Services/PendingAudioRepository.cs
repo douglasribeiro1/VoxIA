@@ -37,6 +37,12 @@ namespace VoxIA.Services
 
         /// <summary>Quadros de 20 ms com fala no áudio (0 ou -1 = não medido).</summary>
         public int SpeechFrames { get; set; }
+
+        /// <summary>
+        /// Trechos já transcritos durante a fala que ficaram com texto de menos para a fala do áudio
+        /// (possível frase engolida pelo Whisper). A pessoa é avisada para conferir.
+        /// </summary>
+        public List<string> SuspectNotes { get; set; }
     }
 
     public static class PendingAudioRepository
@@ -72,6 +78,12 @@ namespace VoxIA.Services
 
         public static AudioQueueItem AddRecording(string filePath, double durationSeconds, TargetContext targetContext,
             string prefixText, bool audioIsSilent, int speechFrames)
+        {
+            return AddRecording(filePath, durationSeconds, targetContext, prefixText, audioIsSilent, speechFrames, null);
+        }
+
+        public static AudioQueueItem AddRecording(string filePath, double durationSeconds, TargetContext targetContext,
+            string prefixText, bool audioIsSilent, int speechFrames, List<string> suspectNotes)
         {
             bool hasPrefix = !string.IsNullOrWhiteSpace(prefixText);
             if (hasPrefix && (audioIsSilent || string.IsNullOrEmpty(filePath) || !File.Exists(filePath)))
@@ -113,7 +125,8 @@ namespace VoxIA.Services
                 TargetContext = targetContext,
                 PrefixText = hasPrefix ? prefixText.Trim() : null,
                 AudioIsSilent = audioIsSilent,
-                SpeechFrames = speechFrames
+                SpeechFrames = speechFrames,
+                SuspectNotes = (suspectNotes != null && suspectNotes.Count > 0) ? new List<string>(suspectNotes) : null
             };
 
             lock (_lock)

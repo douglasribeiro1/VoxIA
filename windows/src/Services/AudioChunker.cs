@@ -97,7 +97,9 @@ namespace VoxIA.Services
                 byte[] part = new byte[(s1 - s0) * 2];
                 Buffer.BlockCopy(pcm, s0 * 2, part, 0, part.Length);
                 byte[] flac = AudioEncoderService.EncodePcmToFlac(part, sampleRate, 1, 16);
-                File.WriteAllBytes(PartPath(recordingPath, i + 1), flac);
+                string partPath = PartPath(recordingPath, i + 1);
+                File.WriteAllBytes(partPath, flac);
+                SavePartSpeechFrames(part, sampleRate, partPath);
                 lengths.Add(((s1 - s0) / (double)sampleRate).ToString("F1"));
             }
             Logger.LogInfo(string.Format("Recording split at pauses into {0} blocks for transcription ({1} s).", bounds.Count - 1, string.Join(" + ", lengths)));
@@ -123,7 +125,43 @@ namespace VoxIA.Services
             foreach (string p in GetParts(recordingPath))
             {
                 try { File.Delete(p); } catch { }
+                try { File.Delete(SpeechPath(p)); } catch { }
             }
+        }
+
+        /// <summary>
+        /// Quadros de 20 ms com fala no bloco, guardados ao lado dele (rec_x.part01.flac.speech). Servem
+        /// para conferir se o texto do Whisper tem palavras de menos para a fala (trecho engolido).
+        /// -1 = não medido.
+        /// </summary>
+        public static int GetPartSpeechFrames(string partPath)
+        {
+            try
+            {
+                string p = SpeechPath(partPath);
+                int frames;
+                if (File.Exists(p) && int.TryParse(File.ReadAllText(p).Trim(), out frames)) return frames;
+            }
+            catch { }
+            return -1;
+        }
+
+        private static void SavePartSpeechFrames(byte[] part, int sampleRate, string partPath)
+        {
+            try
+            {
+                int frames = AudioPreprocessor.Process(part, sampleRate).SpeechFrames;
+                File.WriteAllText(SpeechPath(partPath), frames.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning("Could not measure the speech in a block: " + ex.Message);
+            }
+        }
+
+        private static string SpeechPath(string partPath)
+        {
+            return partPath + ".speech";
         }
 
         private static string PartPath(string recordingPath, int index)

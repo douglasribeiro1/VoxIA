@@ -22,7 +22,9 @@ namespace VoxIA.Services
 3. Não converse, não opine, não aconselhe e não acrescente informações, explicações ou conclusões que não foram ditadas.
 4. Retorne SOMENTE o texto final: sem saudações, sem comentários como 'Aqui está o texto', sem aspas em volta e sem blocos de código.
 5. O ditado vem de reconhecimento de voz e pode ter PALAVRAS TROCADAS por outras de som parecido (ex.: ""desartria"" no lugar de ""disartria"", ""lo sartana"" no lugar de ""losartana""). Corrija essas trocas SOMENTE quando o contexto deixar evidente qual palavra foi dita, com atenção a termos técnicos, nomes de medicamentos e ao VOCABULÁRIO DO USUÁRIO quando informado. Na dúvida, mantenha a palavra transcrita.
-6. O resultado é colado como TEXTO SIMPLES em qualquer programa: use hífen comum (-), aspas retas e espaços normais. NÃO use Markdown (nada de **, __, # ou ```). Para listas, comece a linha com ""- "" ou com ""1. "". Para títulos, escreva o título sozinho em uma linha.";
+6. O resultado é colado como TEXTO SIMPLES em qualquer programa: use hífen comum (-), aspas retas e espaços normais. NÃO use Markdown (nada de **, __, # ou ```). Para listas, comece a linha com ""- "" ou com ""1. "". Para títulos, escreva o título sozinho em uma linha.
+7. Retire as hesitações sem conteúdo (""hã"", ""ahn"", ""hum"", ""éé"") e as palavras repetidas por tropeço na fala (""o o paciente"" vira ""o paciente""); isso não conta como omitir palavras. Todo o resto fica.
+8. NÚMEROS SÃO INTOCÁVEIS: doses, horários, datas, valores de exames e sinais vitais ficam exatamente como foram ditados. Não troque, não arredonde, não converta unidades e não resolva autocorreções ditadas (""40, não, 50 mg"" fica como foi dito).";
 
         private const int MaxVocabularyChars = 1500;
         private const int MaxAttempts = 4;
@@ -123,6 +125,7 @@ namespace VoxIA.Services
             const string model = "openai/gpt-oss-120b";
             string issue = null;
             bool strict = false;
+            bool numbersStrict = false;
             string best = null;
             double bestCoverage = -1;
             bool checkCoverage = TranscriptGuards.CountWords(rawText) >= MinWordsForCoverage;
@@ -142,6 +145,10 @@ namespace VoxIA.Services
                 if (strict)
                 {
                     userMessage += "\n\nATENÇÃO: a resposta anterior deixou de fora partes do ditado. Devolva o ditado COMPLETO, do começo ao fim, com TODAS as frases e informações ditadas.";
+                }
+                if (numbersStrict)
+                {
+                    userMessage += "\n\nATENÇÃO: a resposta anterior alterou ou tirou números do ditado. Mantenha TODOS os números (doses, horários, datas, valores de exames) exatamente como foram ditados.";
                 }
                 Logger.LogInfo(string.Format("Sending raw transcript ({0} chars, mode: {1}, max_tokens: {2}, attempt {3}{4}) to Groq LLM ('{5}') for correction...", rawText.Length, mode, maxTokens, attempt, strict ? ", strict" : "", model));
                 try
@@ -229,6 +236,15 @@ namespace VoxIA.Services
                                     issue = "a IA repetiu o texto que já estava no documento";
                                     strict = true;
                                 }
+                                else if (!NumbersKept(rawText, corrected))
+                                {
+                                    // Uma dose trocada ("40 mg" -> "400 mg") mexe numa palavra só e passa
+                                    // na conferência de palavras; por isso os números têm conferência própria.
+                                    // Resposta com número mudado nunca é usada, nem como "a mais completa".
+                                    issue = "a IA alterou ou tirou um número (dose, horário ou valor) do ditado";
+                                    if (numbersStrict) break; // já pediu de novo uma vez
+                                    numbersStrict = true;
+                                }
                                 else
                                 {
                                     double coverage = checkCoverage ? TranscriptGuards.WordCoverage(rawText, corrected) : 1.0;
@@ -271,6 +287,14 @@ namespace VoxIA.Services
             if (issue == null) issue = "falha desconhecida na correção";
             Logger.LogWarning("LLM correction failed (" + issue + "); using raw transcript for this part.");
             return new SegmentResult { Text = rawText.Trim(), Issue = issue };
+        }
+
+        private static bool NumbersKept(string rawText, string corrected)
+        {
+            string missing;
+            if (TranscriptGuards.NumbersPreserved(rawText, corrected, out missing)) return true;
+            Logger.LogWarning(string.Format("LLM changed or dropped a number from the dictation ({0}).", missing));
+            return false;
         }
 
         /// <summary>Espera antes de tentar de novo: o tempo que a Groq pede (retry-after), até 20 s.</summary>
