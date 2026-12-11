@@ -10,6 +10,9 @@ public enum RetryService {
     private static let lock = NSLock()
     /// Chamado (na thread principal) quando o texto foi colado sem a correção da IA; recebe o motivo.
     public static var onCorrectionWarning: ((String) -> Void)?
+    /// Revisão de alta precisão (só em ditados feitos agora): recebe o texto do Whisper e o texto final;
+    /// devolve o texto a inserir ou nil se a pessoa cancelou.
+    public static var reviewHandler: ((String, String) async -> String?)?
 
     public static func start() {
         DispatchQueue.main.async {
@@ -18,7 +21,7 @@ public enum RetryService {
         }
     }
 
-    public static func processItem(_ item: AudioQueueItem, completion: ((Bool) -> Void)? = nil) {
+    public static func processItem(_ item: AudioQueueItem, interactive: Bool = false, completion: ((Bool) -> Void)? = nil) {
         lock.lock()
         if isProcessing {
             lock.unlock()
@@ -29,7 +32,7 @@ public enum RetryService {
         lock.unlock()
 
         Task.detached(priority: .userInitiated) {
-            let ok = await run(item)
+            let ok = await run(item, interactive: interactive)
             lock.lock()
             isProcessing = false
             lock.unlock()
@@ -37,7 +40,7 @@ public enum RetryService {
         }
     }
 
-    private static func run(_ item: AudioQueueItem) async -> Bool {
+    private static func run(_ item: AudioQueueItem, interactive: Bool) async -> Bool {
         PendingAudioRepository.updateStatus(id: item.id, status: .TRANSCRIBING)
         let prefix = item.prefixText ?? ""
         do {
@@ -51,7 +54,7 @@ public enum RetryService {
                     return false
                 }
             }
-            return await finish(item, raw: TranscriptionService.join(prefix, tail))
+            return await finish(item, raw: TranscriptionService.join(prefix, tail), interactive: interactive)
         } catch let error as TranscriptionService.TranscriptionError where error.permanent {
             Logger.error("Unrecoverable transcription error; item removed: \(error.message)")
             PendingAudioRepository.deleteItem(id: item.id)
@@ -63,7 +66,7 @@ public enum RetryService {
         }
     }
 
-    private static func finish(_ item: AudioQueueItem, raw: String) async -> Bool {
+    private static func finish(_ item: AudioQueueItem, raw: String, interactive: Bool) async -> Bool {
         if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             PendingAudioRepository.markCompleted(id: item.id)
             return true
@@ -71,7 +74,24 @@ public enum RetryService {
         PendingAudioRepository.updateStatus(id: item.id, status: .CORRECTING)
         let corrected = await TextCorrectionService.correct(raw) ?? raw
         let correctionIssue = TextCorrectionService.lastIssue
-        let finalText = DictionaryService.applyReplacements(corrected.isEmpty ? raw : corrected)
+        var finalText = DictionaryService.applyReplacements(corrected.isEmpty ? raw : corrected)
+
+        // Revisão de alta precisão: janela com os trechos duvidosos antes de colar
+        if interactive && SettingsService.current.highPrecisionReview, let review = reviewHandler {
+            if let reviewed = await review(raw, finalText) {
+                finalText = reviewed
+            } else {
+                // Cancelado: nada é colado, mas o texto fica na área de transferência e no histórico
+                await MainActor.run {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(finalText, forType: .string)
+                }
+                HistoryRepository.addRecord(rawText: raw, finalText: finalText, durationSec: item.durationSeconds,
+                                            targetProcess: item.targetContext?.appName ?? "MacApp")
+                PendingAudioRepository.markCompleted(id: item.id)
+                return true
+            }
+        }
 
         await MainActor.run {
             TargetAppTracker.reactivate(item.targetContext)

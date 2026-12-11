@@ -41,6 +41,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showNotification(title: "Texto colado sem a correção da IA",
                                    text: "Foi usado o texto da transcrição, sem revisão nem formatação. Motivo: \(reason).")
         }
+        RetryService.reviewHandler = { raw, finalText in
+            let marks = await ReviewAnalysisService.analyze(raw: raw, finalText: finalText)
+            if SettingsService.current.reviewOnlyWhenDoubts && marks.isEmpty { return finalText }
+            return await MainActor.run { ReviewWindowController.run(text: finalText, marks: marks) }
+        }
         RetryService.start()
         requestPermissions()
         startUpdateChecks()
@@ -198,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let item = PendingAudioRepository.addRecording(
                     filePath: fileURL.path, durationSeconds: duration, targetContext: target,
                     prefixText: prefix.isEmpty ? nil : prefix, audioIsSilent: prep.silent, speechFrames: prep.speechFrames)
-                RetryService.processItem(item) { success in
+                RetryService.processItem(item, interactive: true) { success in
                     if success { self.hud.showSuccess() } else { self.hud.showError("Falha — áudio guardado") }
                 }
             }
@@ -334,7 +339,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Cole sua chave da Groq (começa com gsk_). Não tem? É grátis e leva 2 minutos: clique em "Criar chave na Groq", entre com sua conta Google, clique em "Create API Key" e copie a chave (ela só aparece uma vez).
         """
 
-        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 420, height: 510))
+        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 420, height: 570))
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 8
@@ -347,6 +352,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         updates.state = SettingsService.current.autoCheckUpdates ? .on : .off
         let copy = NSButton(checkboxWithTitle: "Deixar o texto também na área de transferência", target: nil, action: nil)
         copy.state = SettingsService.current.autoCopyToClipboard ? .on : .off
+        let review = NSButton(checkboxWithTitle: "Revisão de alta precisão (janela com trechos duvidosos antes de inserir)", target: nil, action: nil)
+        review.state = SettingsService.current.highPrecisionReview ? .on : .off
+        review.toolTip = "Amarelo: a IA mudou o que o Whisper ouviu. Vermelho: a IA desconfia. Tab pula entre os realces, Enter aplica a correção (e pode ir para o dicionário), Cmd+Enter insere, Esc cancela."
+        let reviewOnly = NSButton(checkboxWithTitle: "   Só abrir a revisão quando houver trechos duvidosos", target: nil, action: nil)
+        reviewOnly.state = SettingsService.current.reviewOnlyWhenDoubts ? .on : .off
         let formatLabel = NSTextField(labelWithString: "Formato do texto:")
         let format = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 200, height: 26), pullsDown: false)
         format.addItems(withTitles: ["Parágrafos", "Linha única", "Personalizado"])
@@ -371,7 +381,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         customField.string = SettingsService.current.customPromptText
         customField.toolTip = "Escreva como a IA deve revisar, organizar e formatar o ditado. A IA continua proibida de responder perguntas ou inventar conteúdo."
         customScroll.documentView = customField
-        for v in [keyField, boost, updates, copy, formatLabel, format, formatHint, customLabel, customScroll] { stack.addArrangedSubview(v) }
+        for v in [keyField, boost, updates, copy, review, reviewOnly, formatLabel, format, formatHint, customLabel, customScroll] { stack.addArrangedSubview(v) }
         customScroll.widthAnchor.constraint(equalToConstant: 420).isActive = true
         customScroll.heightAnchor.constraint(equalToConstant: 220).isActive = true
         keyField.widthAnchor.constraint(equalToConstant: 420).isActive = true
@@ -387,6 +397,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SettingsService.current.boostMicrophoneDuringDictation = boost.state == .on
             SettingsService.current.autoCheckUpdates = updates.state == .on
             SettingsService.current.autoCopyToClipboard = copy.state == .on
+            SettingsService.current.highPrecisionReview = review.state == .on
+            SettingsService.current.reviewOnlyWhenDoubts = reviewOnly.state == .on
             let custom = customField.string.trimmingCharacters(in: .whitespacesAndNewlines)
             var preset = format.titleOfSelectedItem ?? "Parágrafos"
             if preset == "Personalizado" && custom.isEmpty { preset = "Parágrafos" }

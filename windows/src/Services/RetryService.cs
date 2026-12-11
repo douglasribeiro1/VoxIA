@@ -21,6 +21,13 @@ namespace VoxIA.Services
         /// </summary>
         public static event Action<string> OnTranscriptionWarning;
 
+        /// <summary>
+        /// Revisão de alta precisão (só em ditados feitos agora, não nos reenvios em segundo plano):
+        /// recebe o texto do Whisper, o texto final e os avisos de trecho pulado; devolve o texto a inserir
+        /// ou null se a pessoa cancelou.
+        /// </summary>
+        public static Func<string, string, List<string>, Task<string>> ReviewHandler;
+
         public static void Start()
         {
             if (_retryTimer == null)
@@ -40,7 +47,12 @@ namespace VoxIA.Services
             }
         }
 
-        public static async Task ProcessItemAsync(AudioQueueItem item)
+        public static Task ProcessItemAsync(AudioQueueItem item)
+        {
+            return ProcessItemAsync(item, false);
+        }
+
+        public static async Task ProcessItemAsync(AudioQueueItem item, bool interactive)
         {
             if (item == null) return;
 
@@ -99,8 +111,31 @@ namespace VoxIA.Services
 
                 Logger.LogInfo(string.Format("Final post-processed text: {0} chars.", finalText.Length));
 
+                // Step 2.7: Revisão de alta precisão (janela com os trechos duvidosos)
+                bool cancelled = false;
+                if (interactive && SettingsService.Current.HighPrecisionReview && ReviewHandler != null)
+                {
+                    PendingAudioRepository.UpdateStatus(item.Id, AudioQueueStatus.CORRECTING);
+                    string reviewed = await ReviewHandler(rawText, finalText, suspects);
+                    if (reviewed == null) cancelled = true;
+                    else
+                    {
+                        finalText = TextSanitizer.NormalizeForLegacyApps(reviewed);
+                        suspects.Clear(); // já foram mostrados na janela
+                    }
+                }
+
                 // Step 3: Text Insertion & Clipboard
-                TextInsertionService.InsertTextIntoContext(finalText, item.TargetContext);
+                if (cancelled)
+                {
+                    // Cancelado na revisão: nada é colado, mas o texto fica na área de transferência e no histórico
+                    ClipboardService.SetText(finalText);
+                    Logger.LogInfo("Review cancelled: text copied to clipboard only.");
+                }
+                else
+                {
+                    TextInsertionService.InsertTextIntoContext(finalText, item.TargetContext);
+                }
 
                 if (SettingsService.Current.AutoCopyToClipboard)
                 {

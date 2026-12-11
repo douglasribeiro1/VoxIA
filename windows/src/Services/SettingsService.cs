@@ -87,6 +87,13 @@ namespace VoxIA.Services
         /// <summary>Versão das migrações de privacidade já aplicadas a este settings.json.</summary>
         public int PrivacyVersion { get; set; }
 
+        /// <summary>Revisão de alta precisão: abre a janela com os trechos duvidosos antes de inserir.</summary>
+        public bool HighPrecisionReview { get; set; }
+        /// <summary>Com a revisão ligada, só abre a janela quando houver algo para conferir.</summary>
+        public bool ReviewOnlyWhenDoubts { get; set; }
+        /// <summary>Tamanho da letra na janela de revisão.</summary>
+        public int ReviewFontSize { get; set; }
+
         public AppSettings()
         {
             WhisperModel = "whisper-large-v3";
@@ -123,6 +130,9 @@ namespace VoxIA.Services
             PreferredMicrophone = "";
             HistoryRetentionDays = 7;
             PrivacyVersion = 0;
+            HighPrecisionReview = false;
+            ReviewOnlyWhenDoubts = false;
+            ReviewFontSize = 16;
         }
     }
 

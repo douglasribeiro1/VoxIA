@@ -27,6 +27,8 @@ namespace VoxIA.UI
         private ToggleSwitch _chkFieldContext;
         private ToggleSwitch _chkBoostMic;
         private ToggleSwitch _chkAutoUpdate;
+        private ToggleSwitch _chkHighPrecision;
+        private ToggleSwitch _chkReviewOnlyDoubts;
         private TextBox _txtCustomPrompt;
         private const string CustomPromptExample =
             "Corrija ortografia e pontuação e organize o texto em parágrafos por assunto, como um texto bem escrito em português. Mantenha todas as informações ditadas.";
@@ -623,12 +625,23 @@ namespace VoxIA.UI
             AddHelp(cardMode, ColumnWidth, "Alternar: uma vez inicia e outra para e envia. Segurar: fale enquanto mantém pressionado e solte para enviar.");
             EndCard(section, cardMode, ref leftY);
 
+            Panel cardReview = BeginCard(leftX, leftY, ColumnWidth, "Revisão de alta precisão");
+            _chkHighPrecision = CreateToggleRow(cardReview, "Abrir janela de revisão antes de inserir", 40);
+            _chkReviewOnlyDoubts = CreateToggleRow(cardReview, "Só abrir quando houver trechos duvidosos", 84);
+            AddHelp(cardReview, ColumnWidth,
+                "Depois da correção, abre uma janela com o texto em letra grande e realça o que conferir:\n" +
+                "amarelo = a IA mudou o que o Whisper ouviu; vermelho = a IA desconfia (termo desconhecido ou sem sentido).\n\n" +
+                "Clique num realce (ou aperte Tab) para ver o que o Whisper ouviu e corrigir; a correção pode ir direto para o dicionário.\n" +
+                "Ctrl+Enter insere o texto onde estava o cursor; Esc cancela (o texto fica copiado). Leva alguns segundos a mais por ditado.");
+            EndCard(section, cardReview, ref leftY);
+
             Panel cardShortcuts = BeginCard(rightX, rightY, ColumnWidth, "Outros atalhos");
             AddShortcutRow(cardShortcuts, "Ctrl + Shift + W", "Adiciona a palavra selecionada ao dicionário", 40);
             AddShortcutRow(cardShortcuts, "Esc", "Cancela a gravação em andamento", 104);
             AddShortcutRow(cardShortcuts, "Ctrl + Alt + Shift + 1", "Formato Parágrafos", 168);
             AddShortcutRow(cardShortcuts, "Ctrl + Alt + Shift + 2", "Formato Linha única", 232);
             AddShortcutRow(cardShortcuts, "Ctrl + Alt + Shift + 3", "Formato Personalizado (precisa do seu prompt salvo)", 296);
+            AddShortcutRow(cardShortcuts, "Ctrl + Enter", "Na janela de revisão: insere o texto (Tab pula para o próximo realce)", 360);
             EndCard(section, cardShortcuts, ref rightY);
 
             return section;
@@ -732,6 +745,8 @@ namespace VoxIA.UI
             _chkFieldContext.Checked = s.EnableFieldContext;
             _chkBoostMic.Checked = s.BoostMicrophoneDuringDictation;
             _chkAutoUpdate.Checked = s.AutoCheckUpdates;
+            _chkHighPrecision.Checked = s.HighPrecisionReview;
+            _chkReviewOnlyDoubts.Checked = s.ReviewOnlyWhenDoubts;
             int retentionIndex = Array.IndexOf(HistoryRetentionDays, s.HistoryRetentionDays);
             _cboHistoryRetention.SelectedIndex = retentionIndex >= 0 ? retentionIndex : 2;
 
@@ -886,6 +901,8 @@ namespace VoxIA.UI
             s.EnableFieldContext = _chkFieldContext.Checked;
             s.BoostMicrophoneDuringDictation = _chkBoostMic.Checked;
             s.AutoCheckUpdates = _chkAutoUpdate.Checked;
+            s.HighPrecisionReview = _chkHighPrecision.Checked;
+            s.ReviewOnlyWhenDoubts = _chkReviewOnlyDoubts.Checked;
             s.HistoryRetentionDays = HistoryRetentionDays[Math.Max(0, _cboHistoryRetention.SelectedIndex)];
             s.PushToTalkMode = _segMode.SelectedIndex == 1;
             s.PreferredMicrophone = _cboMicrophone.SelectedIndex > 0 ? (string)_cboMicrophone.SelectedItem : "";
