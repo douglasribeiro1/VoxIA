@@ -97,6 +97,7 @@ namespace VoxIA
             RetryService.OnProcessingCompleted += OnProcessingSuccess;
             RetryService.OnProcessingFailed += OnProcessingFailure;
             RetryService.OnCorrectionWarning += OnCorrectionWarning;
+            RetryService.ReviewHandler = ReviewDictationAsync;
             RetryService.OnTranscriptionWarning += OnTranscriptionWarning;
 
             if (SettingsService.Current.AutoStartWithWindows)
@@ -449,8 +450,22 @@ namespace VoxIA
             UpdatePendingBadge();
 
             // Process item through async queue worker
-            await RetryService.ProcessItemAsync(queueItem);
+            await RetryService.ProcessItemAsync(queueItem, true);
             UpdatePendingBadge();
+        }
+
+        /// <summary>Revisão de alta precisão: analisa os trechos duvidosos e abre a janela grande.</summary>
+        private async System.Threading.Tasks.Task<string> ReviewDictationAsync(string rawText, string finalText, System.Collections.Generic.List<string> suspects)
+        {
+            var marks = await ReviewAnalysisService.AnalyzeAsync(rawText, finalText);
+            if (SettingsService.Current.ReviewOnlyWhenDoubts && marks.Count == 0 && (suspects == null || suspects.Count == 0))
+                return finalText;
+
+            _hud.Hide();
+            using (var form = new ReviewForm(finalText, marks, suspects))
+            {
+                return form.ShowDialog() == DialogResult.OK ? form.FinalText : null;
+            }
         }
 
         private void OnProcessingSuccess(string rawText, string finalText)

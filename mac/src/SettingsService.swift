@@ -15,6 +15,12 @@ public struct MacAppSettings: Codable {
     public var autoCheckUpdates = true
     /// Última busca de atualizações (segundos desde 1970); 0 = nunca.
     public var lastUpdateCheck: Double = 0
+    /// Revisão de alta precisão: abre a janela com os trechos duvidosos antes de inserir.
+    public var highPrecisionReview = false
+    /// Com a revisão ligada, só abre a janela quando houver algo para conferir.
+    public var reviewOnlyWhenDoubts = false
+    /// Tamanho da letra na janela de revisão.
+    public var reviewFontSize: Double = 18
 
     public init() {}
 
@@ -32,6 +38,9 @@ public struct MacAppSettings: Codable {
         boostMicrophoneDuringDictation = try c.decodeIfPresent(Bool.self, forKey: .boostMicrophoneDuringDictation) ?? d.boostMicrophoneDuringDictation
         autoCheckUpdates = try c.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? d.autoCheckUpdates
         lastUpdateCheck = try c.decodeIfPresent(Double.self, forKey: .lastUpdateCheck) ?? d.lastUpdateCheck
+        highPrecisionReview = try c.decodeIfPresent(Bool.self, forKey: .highPrecisionReview) ?? d.highPrecisionReview
+        reviewOnlyWhenDoubts = try c.decodeIfPresent(Bool.self, forKey: .reviewOnlyWhenDoubts) ?? d.reviewOnlyWhenDoubts
+        reviewFontSize = try c.decodeIfPresent(Double.self, forKey: .reviewFontSize) ?? d.reviewFontSize
     }
 }
 
