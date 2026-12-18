@@ -91,6 +91,9 @@ namespace VoxIA.Services
         private List<IntPtr> _bufferPointers = new List<IntPtr>();
         private WAVEFORMATEX _format;
         private volatile float _currentAudioLevel = 0f;
+        private volatile float _currentRms = 0f;
+        private volatile int _lastClipTick = 0;
+        private volatile bool _clipSeen = false;
 
         public bool IsRecording
         {
@@ -100,6 +103,18 @@ namespace VoxIA.Services
         public float CurrentAudioLevel
         {
             get { return _isRecording ? _currentAudioLevel : 0f; }
+        }
+
+        /// <summary>RMS bruto (0..32767) do último bloco gravado, para o medidor de qualidade.</summary>
+        public float CurrentRms
+        {
+            get { return _isRecording ? _currentRms : 0f; }
+        }
+
+        /// <summary>Verdadeiro se o áudio saturou nos últimos 1,5 s.</summary>
+        public bool RecentlyClipped
+        {
+            get { return _isRecording && _clipSeen && unchecked(Environment.TickCount - _lastClipTick) < 1500; }
         }
 
         public string CurrentFilePath
@@ -261,8 +276,14 @@ namespace VoxIA.Services
                                         if (sample >= MicrophoneLevelService.ClipPeak || sample <= -MicrophoneLevelService.ClipPeak) clipped++;
                                     }
                                     // Microfone saturando (perto demais com o volume no máximo): avisa para baixar
-                                    if (clipped >= 3) MicrophoneLevelService.ReportClipping();
+                                    if (clipped >= 3)
+                                    {
+                                        MicrophoneLevelService.ReportClipping();
+                                        _lastClipTick = Environment.TickCount;
+                                        _clipSeen = true;
+                                    }
                                     double rms = Math.Sqrt(sumSquares / (double)sampleCount);
+                                    _currentRms = (float)rms;
                                     // Scale RMS to 0.0 - 1.0 (typical speaking voice is ~1200 to 7000)
                                     float rawLevel = (float)Math.Min(1.0, Math.Max(0.0, (rms - 150.0) / 4500.0));
                                     _currentAudioLevel = (_currentAudioLevel * 0.35f) + (rawLevel * 0.65f);
@@ -310,6 +331,8 @@ namespace VoxIA.Services
 
             _isRecording = false;
             _currentAudioLevel = 0f;
+            _currentRms = 0f;
+            _clipSeen = false;
 
             try
             {
@@ -460,6 +483,8 @@ namespace VoxIA.Services
             if (!_isRecording) return;
             _isRecording = false;
             _currentAudioLevel = 0f;
+            _currentRms = 0f;
+            _clipSeen = false;
 
             try
             {

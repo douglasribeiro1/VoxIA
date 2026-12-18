@@ -184,6 +184,9 @@ class AudioRecorder(private val context: Context) {
     fun lastRecordingWasMuted(): Boolean = !anyNonZeroSample
 
     /** Nível do microfone no último bloco lido, de 0.0 a 1.0. */
+    /** Pico bruto (0..32767) do último bloco lido. */
+    fun currentPeak(): Int = if (isRecording) lastPeak else 0
+
     fun currentLevel(): Float = if (isRecording) (lastPeak / 18000f).coerceIn(0f, 1f) else 0f
 
     private fun cleanup(deleteFile: Boolean) {

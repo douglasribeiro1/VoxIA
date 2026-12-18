@@ -72,6 +72,8 @@ class VoxIAInputMethodService : InputMethodService() {
     // Main Voice Views
     private var btnMicRecord: ImageButton? = null
     private var viewMicPulse: View? = null
+    private var micLevelView: com.voxia.keyboard.ui.MicLevelView? = null
+    private val micQuality = com.voxia.keyboard.audio.MicQualityMonitor()
     private var btnUndoDictation: ImageButton? = null
     private var tvStatusMessage: TextView? = null
     private var btnRetryAudio: Button? = null
@@ -120,6 +122,7 @@ class VoxIAInputMethodService : InputMethodService() {
         // 2. Main Voice Views
         btnMicRecord = view.findViewById(R.id.btnMicRecord)
         viewMicPulse = view.findViewById(R.id.viewMicPulse)
+        micLevelView = view.findViewById(R.id.micLevelView)
         btnUndoDictation = view.findViewById(R.id.btnUndoDictation)
         tvStatusMessage = view.findViewById(R.id.tvStatusMessage)
         btnRetryAudio = view.findViewById(R.id.btnRetryAudio)
@@ -548,17 +551,31 @@ class VoxIAInputMethodService : InputMethodService() {
         val pulse = viewMicPulse ?: return
         micPulseJob?.cancel()
         pulse.visibility = View.VISIBLE
+        micQuality.reset()
+        micLevelView?.apply { clear(); visibility = View.VISIBLE }
         micPulseJob = serviceScope.launch {
             var smoothed = 0f
+            var lastQuality: com.voxia.keyboard.audio.MicQualityMonitor.Quality? = null
+            var tick = 0
             while (isActive && audioRecorder.isRecordingNow()) {
-                val level = audioRecorder.currentLevel()
+                val peak = audioRecorder.currentPeak()
+                val level = micQuality.levelOf(peak)
+                val quality = micQuality.push(peak)
                 // Sobe rápido e desce devagar, para o anel não "piscar"
                 smoothed = if (level > smoothed) smoothed + (level - smoothed) * 0.6f else smoothed * 0.85f
                 val scale = 1f + smoothed * 0.18f
                 pulse.scaleX = scale
                 pulse.scaleY = scale
-                pulse.alpha = 0.35f + smoothed * 0.65f
-                delay(40)
+                pulse.alpha = 0.25f + smoothed * 0.75f
+                if (tick++ % 2 == 0) micLevelView?.push(level)
+                if (quality != lastQuality && !isStoppingRecording) {
+                    lastQuality = quality
+                    val c = com.voxia.keyboard.audio.MicQualityMonitor.color(quality)
+                    micLevelView?.color = c
+                    tvStatusMessage?.text = com.voxia.keyboard.audio.MicQualityMonitor.message(quality)
+                    tvStatusMessage?.setTextColor(c)
+                }
+                delay(50)
             }
         }
     }
@@ -566,6 +583,8 @@ class VoxIAInputMethodService : InputMethodService() {
     private fun stopMicPulse() {
         micPulseJob?.cancel()
         micPulseJob = null
+        micLevelView?.apply { clear(); visibility = View.GONE }
+        tvStatusMessage?.setTextColor(androidx.core.content.ContextCompat.getColor(this, R.color.text_secondary))
         viewMicPulse?.apply {
             visibility = View.INVISIBLE
             scaleX = 1f

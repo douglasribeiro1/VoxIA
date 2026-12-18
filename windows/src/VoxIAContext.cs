@@ -91,7 +91,10 @@ namespace VoxIA
             UpdateService.CleanupOldExe();
 
             _audioRecorder = new AudioRecorder();
-            _hud = new FloatingHudOverlay(() => _audioRecorder.CurrentAudioLevel);
+            _hud = new FloatingHudOverlay(
+                () => _audioRecorder.CurrentAudioLevel,
+                () => _audioRecorder.CurrentRms,
+                () => _audioRecorder.RecentlyClipped);
 
             RetryService.Start();
             RetryService.OnProcessingCompleted += OnProcessingSuccess;

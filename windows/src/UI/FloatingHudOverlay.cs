@@ -93,13 +93,33 @@ namespace VoxIA.UI
         private HudState _state = HudState.HIDDEN;
         private Func<float> _audioLevelProvider;
 
-        private float _phase = 0f;
-        private float _spinnerAngle = 0f;
-        private float _smoothedAudioLevel = 0f;
+        private Func<float> _rmsProvider;
+        private Func<bool> _clipProvider;
 
-        public FloatingHudOverlay(Func<float> audioLevelProvider = null)
+        private float _spinnerAngle = 0f;
+        private int _tick = 0;
+
+        // Medidor de qualidade: histórico rolante do volume real (sem animação falsa)
+        private const int Bars = 18;
+        private readonly float[] _levels = new float[Bars];
+        private readonly float[] _rmsWindow = new float[40]; // ~2 s
+        private int _rmsCount = 0;
+        private float _maxRmsEver = 0f;
+        private MicQuality _quality = MicQuality.Starting;
+
+        private enum MicQuality { Starting, NoSignal, Silence, Low, Good, TooLoud }
+
+        private const float NoiseFloorRms = 25f;
+        private const float FullScaleRms = 9000f;
+        private const float DeadRms = 4f;
+        private const float LowRms = 180f;
+        private const float GoodRms = 600f;
+
+        public FloatingHudOverlay(Func<float> audioLevelProvider = null, Func<float> rmsProvider = null, Func<bool> clipProvider = null)
         {
             _audioLevelProvider = audioLevelProvider;
+            _rmsProvider = rmsProvider;
+            _clipProvider = clipProvider;
             InitializeComponent();
         }
 
@@ -118,8 +138,8 @@ namespace VoxIA.UI
             }
         }
 
-        private const int RecordingWidth = 104;
-        private const int RecordingHeight = 32;
+        private const int RecordingWidth = 250;
+        private const int RecordingHeight = 34;
 
         private void InitializeComponent()
         {
@@ -145,9 +165,8 @@ namespace VoxIA.UI
             {
                 if (_state == HudState.RECORDING)
                 {
-                    _phase += 0.22f;
-                    float raw = _audioLevelProvider != null ? _audioLevelProvider() : 0f;
-                    _smoothedAudioLevel = (_smoothedAudioLevel * 0.65f) + (raw * 0.35f);
+                    _tick++;
+                    if (_tick % 2 == 0) SampleMicrophone(); // a cada ~50 ms
                     RenderCurrentState();
                 }
                 else if (_state == HudState.PROCESSING)
@@ -165,6 +184,7 @@ namespace VoxIA.UI
             this.InvokeIfRequired(() =>
             {
                 _hideTimer.Stop();
+                ResetMeter();
                 _state = HudState.RECORDING;
                 PositionAtScreenCenter(RecordingWidth, RecordingHeight);
                 ShowWindow(this.Handle, SW_SHOWNOACTIVATE);
@@ -285,6 +305,7 @@ namespace VoxIA.UI
                     if (_state == HudState.RECORDING)
                     {
                         DrawRecordingPill(g, w, h);
+                        DrawQualityLabel(g, w, h);
                         DrawWaveformEqualizer(g, w, h);
                     }
                     else if (_state == HudState.PROCESSING)
@@ -350,45 +371,126 @@ namespace VoxIA.UI
                 g.FillPath(bg, path);
         }
 
+        private void ResetMeter()
+        {
+            Array.Clear(_levels, 0, _levels.Length);
+            Array.Clear(_rmsWindow, 0, _rmsWindow.Length);
+            _rmsCount = 0;
+            _maxRmsEver = 0f;
+            _tick = 0;
+            _quality = MicQuality.Starting;
+        }
+
+        private void SampleMicrophone()
+        {
+            float rms;
+            if (_rmsProvider != null) rms = _rmsProvider();
+            else rms = (_audioLevelProvider != null ? _audioLevelProvider() : 0f) * 4500f + 150f;
+
+            Array.Copy(_levels, 1, _levels, 0, Bars - 1);
+            _levels[Bars - 1] = LevelOf(rms);
+
+            _rmsWindow[_rmsCount % _rmsWindow.Length] = rms;
+            _rmsCount++;
+            if (rms > _maxRmsEver) _maxRmsEver = rms;
+
+            bool clipped = _clipProvider != null && _clipProvider();
+            _quality = EvaluateQuality(clipped);
+        }
+
+        /// <summary>Volume em escala logarítmica (como o ouvido percebe), de 0 a 1.</summary>
+        private static float LevelOf(float rms)
+        {
+            if (rms <= NoiseFloorRms) return 0f;
+            double v = Math.Log10(rms / NoiseFloorRms) / Math.Log10(FullScaleRms / NoiseFloorRms);
+            return (float)Math.Max(0.0, Math.Min(1.0, v));
+        }
+
+        private MicQuality EvaluateQuality(bool clipped)
+        {
+            if (_rmsCount < 12) return MicQuality.Starting;
+            if (_maxRmsEver <= DeadRms && _rmsCount >= 40) return MicQuality.NoSignal;
+            if (clipped) return MicQuality.TooLoud;
+
+            float recentMax = 0f;
+            int n = Math.Min(_rmsCount, _rmsWindow.Length);
+            for (int i = 0; i < n; i++) if (_rmsWindow[i] > recentMax) recentMax = _rmsWindow[i];
+
+            if (recentMax >= GoodRms) return MicQuality.Good;
+            if (recentMax >= LowRms) return MicQuality.Low;
+            if (_maxRmsEver < LowRms && _rmsCount >= 60) return MicQuality.NoSignal;
+            return MicQuality.Silence;
+        }
+
+        private Color QualityColor()
+        {
+            switch (_quality)
+            {
+                case MicQuality.Good: return Color.FromArgb(74, 222, 128);     // verde
+                case MicQuality.Low:
+                case MicQuality.TooLoud: return Color.FromArgb(251, 191, 36);  // amarelo
+                case MicQuality.NoSignal: return Color.FromArgb(248, 113, 113); // vermelho
+                default: return Color.FromArgb(203, 213, 225);                 // cinza claro
+            }
+        }
+
+        private string QualityText()
+        {
+            switch (_quality)
+            {
+                case MicQuality.Good: return "Captando bem";
+                case MicQuality.Low: return "Fale mais alto";
+                case MicQuality.TooLoud: return "Alto demais";
+                case MicQuality.NoSignal: return "SEM SOM no microfone!";
+                case MicQuality.Silence: return "Silêncio";
+                default: return "Gravando...";
+            }
+        }
+
+        /// <summary>Bolinha colorida + texto curto dizendo se a voz está sendo captada.</summary>
+        private void DrawQualityLabel(Graphics g, int w, int h)
+        {
+            Color c = QualityColor();
+            float cy = h / 2f;
+            // Bolinha que "acende" com a voz; no vermelho, pisca para chamar atenção
+            float alpha = 1f;
+            if (_quality == MicQuality.NoSignal) alpha = ((_tick / 10) % 2 == 0) ? 1f : 0.35f;
+            using (SolidBrush dot = new SolidBrush(Color.FromArgb((int)(255 * alpha), c)))
+                g.FillEllipse(dot, 12f, cy - 5f, 10f, 10f);
+
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using (Font f = new Font("Segoe UI", 9f, FontStyle.Bold, GraphicsUnit.Point))
+            using (SolidBrush tb = new SolidBrush(c))
+            {
+                StringFormat sf = new StringFormat();
+                sf.LineAlignment = StringAlignment.Center;
+                sf.Trimming = StringTrimming.EllipsisCharacter;
+                sf.FormatFlags = StringFormatFlags.NoWrap;
+                g.DrawString(QualityText(), f, tb, new RectangleF(28f, 0f, w - 28f - WaveWidth - 10f, h), sf);
+            }
+        }
+
+        private const float WaveWidth = 92f;
+
+        /// <summary>Onda real: pontinhos no silêncio, barras altas com voz. Rola da direita para a esquerda.</summary>
         private void DrawWaveformEqualizer(Graphics g, int w, int h)
         {
             float centerY = h / 2f;
-            int numBars = 9;
-            float margin = 14f;
-            float availableWidth = w - (margin * 2f);
-            float step = availableWidth / (numBars - 1);
+            float left = w - WaveWidth - 14f;
+            float step = WaveWidth / (Bars - 1);
+            float maxHalf = (h / 2f) - 6f;
+            Color c = QualityColor();
 
-            for (int i = 0; i < numBars; i++)
+            for (int i = 0; i < Bars; i++)
             {
-                float t = (float)i / (numBars - 1); // 0.0 to 1.0
-
-                // Envelope: smooth tapering on left/right ends
-                float env = (float)Math.Sin(t * Math.PI);
-                float envelope = (float)Math.Pow(env, 0.40);
-
-                // Multi-frequency harmonic motion giving natural acoustic peak/valley wave pattern
-                float h1 = (float)Math.Sin(t * 12.0f + _phase * 0.45f);
-                float h2 = (float)Math.Cos(t * 24.0f - _phase * 0.70f);
-                float h3 = (float)Math.Sin(t * 36.0f + _phase * 1.05f);
-                float rawWave = Math.Abs(h1 * 0.45f + h2 * 0.35f + h3 * 0.20f);
-
-                // Altura em repouso: pequena ondulação; com voz, chega quase à altura total da cápsula
-                float minHalfH = 2.0f + (rawWave * 2.0f * envelope);
-                float voiceHalfH = _smoothedAudioLevel * 11.0f * (0.35f + rawWave * 0.65f) * envelope;
-
-                float halfH = minHalfH + voiceHalfH;
-                halfH = Math.Min(halfH, (h / 2.0f) - 4.0f);
-
-                float x = margin + (i * step);
-                float yTop = centerY - halfH;
-                float yBottom = centerY + halfH;
-
-                // Barra laranja arredondada, na cor do logotipo
-                using (Pen barPen = new Pen(Theme.SidebarIconActive, 3f))
+                float halfH = Math.Max(0.01f, _levels[i] * maxHalf);
+                float x = left + (i * step);
+                int a = 110 + (145 * i / (Bars - 1));
+                using (Pen barPen = new Pen(Color.FromArgb(a, c), 3f))
                 {
                     barPen.StartCap = LineCap.Round;
                     barPen.EndCap = LineCap.Round;
-                    g.DrawLine(barPen, x, yTop, x, yBottom);
+                    g.DrawLine(barPen, x, centerY - halfH, x, centerY + halfH);
                 }
             }
         }

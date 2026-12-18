@@ -893,15 +893,31 @@ class VoxIABubbleService : AccessibilityService() {
         pulse.visibility = View.VISIBLE
         pulseJob = scope.launch {
             var smoothed = 0f
+            val monitor = com.voxia.keyboard.audio.MicQualityMonitor()
+            var lastQuality: com.voxia.keyboard.audio.MicQualityMonitor.Quality? = null
             while (isActive && audioRecorder.isRecordingNow()) {
-                val level = audioRecorder.currentLevel()
+                val peak = audioRecorder.currentPeak()
+                val level = monitor.levelOf(peak)
+                val quality = monitor.push(peak)
                 // Sobe rápido e desce devagar, para o anel não "piscar"
                 smoothed = if (level > smoothed) smoothed + (level - smoothed) * 0.6f else smoothed * 0.85f
-                val scale = 0.82f + smoothed * 0.18f
+                // Anel colorido: verde = captando bem, amarelo = baixo/alto demais, vermelho = sem som
+                if (quality != lastQuality) {
+                    lastQuality = quality
+                    val c = com.voxia.keyboard.audio.MicQualityMonitor.color(quality)
+                    pulse.backgroundTintList = android.content.res.ColorStateList.valueOf(c)
+                    if (quality == com.voxia.keyboard.audio.MicQualityMonitor.Quality.NO_SIGNAL) {
+                        android.widget.Toast.makeText(this@VoxIABubbleService,
+                            com.voxia.keyboard.audio.MicQualityMonitor.message(quality),
+                            android.widget.Toast.LENGTH_LONG).show()
+                    }
+                }
+                val noSignal = quality == com.voxia.keyboard.audio.MicQualityMonitor.Quality.NO_SIGNAL
+                val scale = if (noSignal) 1f else 0.82f + smoothed * 0.18f
                 pulse.scaleX = scale
                 pulse.scaleY = scale
-                pulse.alpha = 0.35f + smoothed * 0.65f
-                delay(40)
+                pulse.alpha = if (noSignal) 0.9f else 0.25f + smoothed * 0.75f
+                delay(50)
             }
         }
     }
@@ -910,6 +926,7 @@ class VoxIABubbleService : AccessibilityService() {
         pulseJob?.cancel()
         pulseJob = null
         pulseView?.apply {
+            backgroundTintList = null
             visibility = View.INVISIBLE
             scaleX = 1f
             scaleY = 1f
