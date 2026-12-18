@@ -103,6 +103,84 @@ MODO LINHA ÚNICA:
         return results.joined(separator: mode == .singleLine ? " " : "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Revisão extra pedida pelo botão "Revisar com IA" da janela de revisão: a IA reescreve com mais
+    /// liberdade (palavras mal entendidas, redação, instruções do perfil), sem inventar informação.
+    /// Devolve nil se não der certo; o texto da janela fica como está.
+    public static func revise(currentText: String, whisperText: String?) async -> String? {
+        let text = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { return nil }
+        let apiKey = SecureCredentialService.getApiKey()
+        if apiKey.isEmpty { return nil }
+
+        let settings = SettingsService.current
+        let custom = settings.customPromptText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instructions: String
+        if settings.selectedPromptPreset == "Personalizado" && !custom.isEmpty {
+            instructions = custom
+        } else if settings.selectedPromptPreset == "Linha única" {
+            instructions = singleLineProfile
+        } else {
+            instructions = paragraphsProfile
+        }
+
+        let system = [
+            "Você é um revisor de textos em português do Brasil. Recebe um texto que veio de um ditado por voz e já foi formatado, mas pode ter palavras mal reconhecidas, frases confusas ou redação ruim.",
+            "Faça uma revisão mais profunda: corrija palavras que claramente foram mal entendidas pelo reconhecimento de voz (use o contexto e a transcrição original como pista), deixe as frases claras e bem escritas, ajuste concordância, pontuação e coesão, e garanta que o texto segue as instruções do usuário abaixo.",
+            "Regras: não invente informações, não tire informações, mantenha TODOS os números, doses, datas e nomes exatamente como estão (a não ser que sejam um erro óbvio de reconhecimento), mantenha o idioma e a formatação pedida. Responda SOMENTE com o texto revisado, sem comentários nem aspas.",
+            "",
+            "INSTRUÇÕES DO USUÁRIO:",
+            instructions
+        ].joined(separator: "\n")
+
+        var user = "TEXTO PARA REVISAR:\n" + text
+        if let w = whisperText, !w.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            user += "\n\nTRANSCRIÇÃO ORIGINAL DO RECONHECIMENTO DE VOZ (só como pista):\n" + w
+        }
+
+        var payload: [String: Any] = [
+            "model": settings.correctionModel,
+            "temperature": 0.3,
+            "max_tokens": max(2048, min(10000, text.count + 2000)),
+            "messages": [
+                ["role": "system", "content": system],
+                ["role": "user", "content": user]
+            ]
+        ]
+        if settings.correctionModel.lowercased().contains("gpt-oss") { payload["reasoning_effort"] = "medium" }
+
+        var request = URLRequest(url: endpoint)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 90
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        guard let body = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
+        request.httpBody = body
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            guard code == 200,
+                  let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let choices = json["choices"] as? [[String: Any]],
+                  let first = choices.first,
+                  first["finish_reason"] as? String != "length",
+                  let msg = first["message"] as? [String: Any],
+                  var content = msg["content"] as? String
+            else {
+                Logger.info("AI revision: HTTP \(code), sem resposta utilizável.")
+                return nil
+            }
+            if let r = content.range(of: "</think>", options: .backwards) {
+                content = String(content[r.upperBound...])
+            }
+            let out = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            return out.isEmpty ? nil : out
+        } catch {
+            Logger.info("AI revision failed: \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     private static func tail(_ text: String, _ maxChars: Int) -> String {
         if text.count <= maxChars { return text }
         var t = String(text.suffix(maxChars))

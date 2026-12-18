@@ -1,40 +1,32 @@
 import AppKit
 
-/// Revisão de alta precisão: texto final em letra grande com os trechos duvidosos realçados.
-/// Cmd+Enter (ou Ctrl+Enter) insere; Esc cancela; Tab / Shift+Tab pulam entre os realces;
-/// Enter no campo "Corrigir para" aplica a correção.
-final class ReviewWindowController: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
-    private static let changedColor = NSColor(calibratedRed: 1.0, green: 0.925, blue: 0.6, alpha: 1)
-    private static let doubtColor = NSColor(calibratedRed: 1.0, green: 0.77, blue: 0.77, alpha: 1)
-
-    private var marks: [ReviewMark]
-    private var current: ReviewMark?
+/// Janela de revisão (igual à do Windows): o texto final em letra grande, para editar livremente.
+/// Não marca erros automaticamente. "Revisar com IA" pede uma revisão mais livre; "Desfazer revisão"
+/// volta ao texto anterior. ⌘Enter insere; Esc cancela.
+final class ReviewWindowController: NSObject, NSTextViewDelegate {
     private var fontSize: CGFloat
-    private var painting = false
     private var result: String?
+    private let originalText: String
+    private let whisperText: String?
+    private var beforeRevision: String?
 
     private let window: NSPanel
     private let textView: NSTextView
     private let infoLabel = NSTextField(labelWithString: "")
-    private let heardLabel = NSTextField(wrappingLabelWithString: "")
-    private let suggestionLabel = NSTextField(wrappingLabelWithString: "")
-    private let reasonLabel = NSTextField(wrappingLabelWithString: "")
-    private let fixField = NSTextField(string: "")
-    private let dictCheck = NSButton(checkboxWithTitle: "Adicionar a correção ao dicionário", target: nil, action: nil)
-    private var applyButton: NSButton!
-    private var suggestionButton: NSButton!
-    private var originalButton: NSButton!
-    private var keepButton: NSButton!
+    private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let reviseButton = NSButton(title: "✨ Revisar com IA", target: nil, action: nil)
+    private let undoButton = NSButton(title: "↶ Desfazer revisão", target: nil, action: nil)
 
     /// Mostra a janela (modal) e devolve o texto a inserir, ou nil se a pessoa cancelou.
     @MainActor
-    static func run(text: String, marks: [ReviewMark]) -> String? {
-        let c = ReviewWindowController(text: text, marks: marks)
+    static func run(text: String, whisperText: String?) -> String? {
+        let c = ReviewWindowController(text: text, whisperText: whisperText)
         return c.runModal()
     }
 
-    private init(text: String, marks: [ReviewMark]) {
-        self.marks = marks
+    private init(text: String, whisperText: String?) {
+        self.originalText = text
+        self.whisperText = whisperText
         fontSize = CGFloat(min(36, max(11, SettingsService.current.reviewFontSize)))
         window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 640),
                          styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -46,41 +38,43 @@ final class ReviewWindowController: NSObject, NSTextViewDelegate, NSTextFieldDel
         textView = scroll.documentView as! NSTextView
         super.init()
 
-        textView.isRichText = true
+        textView.isRichText = false
         textView.allowsUndo = true
         textView.isAutomaticQuoteSubstitutionEnabled = false
         textView.isAutomaticDashSubstitutionEnabled = false
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.textContainerInset = NSSize(width: 18, height: 18)
+        textView.font = NSFont.systemFont(ofSize: fontSize)
         textView.string = text
         textView.delegate = self
 
-        let help = NSTextField(wrappingLabelWithString: "Amarelo: a IA mudou o que o Whisper ouviu  ·  Vermelho: a IA desconfia  ·  Tab: próximo realce  ·  ⌘Enter: inserir  ·  Esc: cancelar")
+        let help = NSTextField(wrappingLabelWithString: "Corrija direto no texto ou use Revisar com IA  ·  ⌘Enter: inserir  ·  Esc: cancelar")
         help.textColor = .secondaryLabelColor
 
         // Painel lateral
-        let title = NSTextField(labelWithString: "Trecho selecionado")
+        let title = NSTextField(labelWithString: "Revisão por IA")
         title.font = NSFont.boldSystemFont(ofSize: 14)
-        reasonLabel.textColor = .secondaryLabelColor
-        for l in [heardLabel, suggestionLabel, reasonLabel] { l.preferredMaxLayoutWidth = 280 }
-        fixField.font = NSFont.systemFont(ofSize: 15)
-        fixField.delegate = self
-        dictCheck.state = .on
-        applyButton = NSButton(title: "Aplicar correção (Enter)", target: self, action: #selector(applyTapped))
-        applyButton.bezelColor = .controlAccentColor
-        suggestionButton = NSButton(title: "Usar sugestão da IA", target: self, action: #selector(suggestionTapped))
-        originalButton = NSButton(title: "Voltar ao que o Whisper ouviu", target: self, action: #selector(originalTapped))
-        keepButton = NSButton(title: "Está certo, manter", target: self, action: #selector(keepTapped))
-        let side = NSStackView(views: [title, heardLabel, suggestionLabel, reasonLabel,
-                                       NSTextField(labelWithString: "Corrigir para:"), fixField, dictCheck,
-                                       applyButton, suggestionButton, originalButton, keepButton])
+        let tip = NSTextField(wrappingLabelWithString: "A IA relê o texto com mais liberdade: corrige palavras mal entendidas, melhora a redação e segue as instruções do perfil, sem inventar nada.")
+        tip.textColor = .secondaryLabelColor
+        tip.preferredMaxLayoutWidth = 280
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.preferredMaxLayoutWidth = 280
+        reviseButton.target = self
+        reviseButton.action = #selector(reviseTapped)
+        reviseButton.bezelColor = .controlAccentColor
+        undoButton.target = self
+        undoButton.action = #selector(undoTapped)
+        undoButton.isHidden = true
+
+        let side = NSStackView(views: [title, tip, reviseButton, undoButton, statusLabel])
         side.orientation = .vertical
         side.alignment = .leading
-        side.spacing = 8
+        side.spacing = 10
         side.edgeInsets = NSEdgeInsets(top: 14, left: 14, bottom: 14, right: 14)
-        for v in [fixField, applyButton!, suggestionButton!, originalButton!, keepButton!] as [NSView] {
-            v.widthAnchor.constraint(equalToConstant: 280).isActive = true
+        for v in [reviseButton, undoButton] as [NSView] {
+            v.widthAnchor.constraint(equalToConstant: 250).isActive = true
         }
+        side.widthAnchor.constraint(equalToConstant: 310).isActive = true
 
         // Rodapé
         let smaller = NSButton(title: "A−", target: self, action: #selector(smallerTapped))
@@ -98,7 +92,6 @@ final class ReviewWindowController: NSObject, NSTextViewDelegate, NSTextFieldDel
         middle.orientation = .horizontal
         middle.alignment = .top
         middle.distribution = .fill
-        side.widthAnchor.constraint(equalToConstant: 310).isActive = true
         scroll.setContentHuggingPriority(.defaultLow, for: .horizontal)
         scroll.heightAnchor.constraint(equalTo: middle.heightAnchor).isActive = true
 
@@ -113,9 +106,7 @@ final class ReviewWindowController: NSObject, NSTextViewDelegate, NSTextFieldDel
         middle.setContentHuggingPriority(.defaultLow, for: .vertical)
         window.contentView = root
 
-        repaint()
         updateInfo()
-        select(marks.first)
     }
 
     @MainActor
@@ -123,7 +114,6 @@ final class ReviewWindowController: NSObject, NSTextViewDelegate, NSTextFieldDel
         window.center()
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
-        if let m = current { focus(m) }
         window.makeFirstResponder(textView)
 
         let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -135,8 +125,6 @@ final class ReviewWindowController: NSObject, NSTextViewDelegate, NSTextFieldDel
                 self.insertTapped(); return nil
             case 53:  // Esc
                 self.cancelTapped(); return nil
-            case 48 where !self.marks.isEmpty:  // Tab
-                self.step(mods.contains(.shift) ? -1 : 1); return nil
             default:
                 return event
             }
@@ -159,165 +147,60 @@ final class ReviewWindowController: NSObject, NSTextViewDelegate, NSTextFieldDel
         NSApp.stopModal()
     }
 
-    @objc private func applyTapped() { apply(fixField.stringValue) }
-    @objc private func suggestionTapped() { if let m = current { apply(m.suggestion) } }
-    @objc private func originalTapped() { if let m = current { apply(m.original) } }
-
-    @objc private func keepTapped() {
-        guard let m = current else { return }
-        if dictCheck.state == .on && m.kind == .doubt && m.text.count <= 40 {
-            // O termo estava certo e a IA não o conhecia: entra como vocabulário
-            DictionaryService.addOrUpdate(original: m.text, replacement: m.text, isVocabularyOnly: true)
-        }
-        removeCurrent()
-    }
-
     @objc private func smallerTapped() { changeFont(-2) }
     @objc private func biggerTapped() { changeFont(2) }
 
     private func changeFont(_ delta: CGFloat) {
         fontSize = min(36, max(11, fontSize + delta))
+        textView.font = NSFont.systemFont(ofSize: fontSize)
         SettingsService.current.reviewFontSize = Double(fontSize)
         SettingsService.save()
-        repaint()
     }
 
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if control === fixField && commandSelector == #selector(NSResponder.insertNewline(_:)) {
-            apply(fixField.stringValue)
-            return true
-        }
-        return false
-    }
-
-    private func apply(_ newTextRaw: String) {
-        guard let m = current else { return }
-        let newText = newTextRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !newText.isEmpty, let storage = textView.textStorage,
-              m.range.location + m.range.length <= storage.length else { return }
-        let wrong = m.text
-        painting = true
-        storage.replaceCharacters(in: m.range, with: newText)
-        painting = false
-        let delta = (newText as NSString).length - m.range.length
-        for o in marks where o !== m && o.range.location > m.range.location { o.range.location += delta }
-
-        if dictCheck.state == .on {
-            if wrong != newText { DictionaryService.addOrUpdate(original: wrong, replacement: newText) }
-            if !m.original.isEmpty && m.original != wrong && m.original != newText && m.original.count <= 40 {
-                DictionaryService.addOrUpdate(original: m.original, replacement: newText)
-            }
-        }
-        removeCurrent()
-    }
-
-    private func removeCurrent() {
-        guard let m = current, let i = marks.firstIndex(where: { $0 === m }) else { return }
-        marks.remove(at: i)
-        current = nil
-        repaint()
-        updateInfo()
-        if marks.isEmpty {
-            select(nil)
-            window.makeFirstResponder(textView)
-        } else {
-            let next = marks[min(i, marks.count - 1)]
-            select(next)
-            focus(next)
-            window.makeFirstResponder(fixField)
+    @objc private func reviseTapped() {
+        let current = textView.string
+        guard !current.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        reviseButton.isEnabled = false
+        reviseButton.title = "Revisando..."
+        statusLabel.stringValue = "A IA está revisando o texto. Aguarde alguns segundos."
+        let whisper = whisperText
+        Task { [weak self] in
+            let revised = await TextCorrectionService.revise(currentText: current, whisperText: whisper)
+            await MainActor.run { self?.applyRevision(revised) }
         }
     }
 
-    private func step(_ dir: Int) {
-        guard !marks.isEmpty else { return }
-        var i = current.flatMap { c in marks.firstIndex(where: { $0 === c }) } ?? -1
-        i = (i + dir + marks.count) % marks.count
-        select(marks[i])
-        focus(marks[i])
-        window.makeFirstResponder(fixField)
-    }
-
-    private func focus(_ m: ReviewMark) {
-        painting = true
-        textView.setSelectedRange(m.range)
-        textView.scrollRangeToVisible(m.range)
-        painting = false
-    }
-
-    private func select(_ m: ReviewMark?) {
-        current = m
-        let has = m != nil
-        for c in [fixField, applyButton!, keepButton!, dictCheck] as [NSControl] { c.isEnabled = has }
-        originalButton.isEnabled = has && !(m!.original.isEmpty) && m!.original != m!.text
-        suggestionButton.isEnabled = has && !(m!.suggestion.isEmpty) && m!.suggestion != m!.text
-        guard let m = m else {
-            heardLabel.stringValue = marks.isEmpty ? "Nenhum trecho duvidoso. Confira o texto e aperte ⌘Enter." : "Clique num trecho realçado."
-            suggestionLabel.stringValue = ""
-            reasonLabel.stringValue = ""
-            fixField.stringValue = ""
+    private func applyRevision(_ revised: String?) {
+        reviseButton.isEnabled = true
+        reviseButton.title = "✨ Revisar com IA"
+        guard let revised = revised, !revised.isEmpty else {
+            statusLabel.stringValue = "Não foi possível revisar agora (internet ou limite da Groq). O texto não foi alterado."
             return
         }
-        heardLabel.stringValue = "Whisper ouviu: " + (m.original.isEmpty ? "(igual ao texto)" : "\"\(m.original)\"")
-        suggestionLabel.stringValue = m.suggestion.isEmpty ? "Texto atual: \"\(m.text)\"" : "Sugestão da IA: \"\(m.suggestion)\""
-        reasonLabel.stringValue = m.reason
-        fixField.stringValue = m.suggestion.isEmpty ? m.text : m.suggestion
-        repaint()
+        beforeRevision = textView.string
+        textView.string = revised
+        textView.setSelectedRange(NSRange(location: (revised as NSString).length, length: 0))
+        undoButton.isHidden = false
+        statusLabel.stringValue = "Texto revisado. Confira e, se não gostar, clique em Desfazer."
+        updateInfo()
+    }
+
+    @objc private func undoTapped() {
+        guard let before = beforeRevision else { return }
+        textView.string = before
+        beforeRevision = nil
+        undoButton.isHidden = true
+        statusLabel.stringValue = "Revisão desfeita."
+        updateInfo()
     }
 
     // MARK: - Texto
 
-    func textViewDidChangeSelection(_ notification: Notification) {
-        guard !painting, NSApp.currentEvent?.type == .leftMouseUp else { return }
-        let idx = textView.selectedRange().location
-        if let m = marks.first(where: { idx >= $0.range.location && idx <= $0.range.location + $0.range.length }), m !== current {
-            select(m)
-        }
-    }
-
     func textDidChange(_ notification: Notification) {
-        guard !painting else { return }
-        relocate()
         updateInfo()
     }
 
-    /// Depois de uma edição livre, reencontra cada realce pelo texto, perto de onde estava.
-    private func relocate() {
-        let ns = textView.string as NSString
-        marks.removeAll { m in
-            if m.range.location + m.range.length <= ns.length && ns.substring(with: m.range) == m.text { return false }
-            let from = max(0, min(ns.length, m.range.location - 80))
-            let r = ns.range(of: m.text, options: [], range: NSRange(location: from, length: ns.length - from))
-            if r.location == NSNotFound || r.location > m.range.location + 400 {
-                if m === current { current = nil }
-                return true
-            }
-            m.range = r
-            return false
-        }
-        repaint()
-    }
-
-    private func repaint() {
-        guard let storage = textView.textStorage else { return }
-        painting = true
-        let sel = textView.selectedRange()
-        let all = NSRange(location: 0, length: storage.length)
-        storage.beginEditing()
-        storage.setAttributes([.font: NSFont.systemFont(ofSize: fontSize), .foregroundColor: NSColor.textColor], range: all)
-        for m in marks where m.range.location + m.range.length <= storage.length {
-            storage.addAttribute(.backgroundColor, value: m.kind == .doubt ? Self.doubtColor : Self.changedColor, range: m.range)
-            storage.addAttribute(.foregroundColor, value: NSColor.black, range: m.range)
-            if m === current {
-                storage.addAttribute(.font, value: NSFont.boldSystemFont(ofSize: fontSize), range: m.range)
-                storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: m.range)
-            }
-        }
-        storage.endEditing()
-        if sel.location + sel.length <= storage.length { textView.setSelectedRange(sel) }
-        painting = false
-    }
-
     private func updateInfo() {
-        infoLabel.stringValue = marks.isEmpty ? "Nenhum trecho para conferir." : "\(marks.count) trecho(s) para conferir"
+        infoLabel.stringValue = textView.string == originalText ? "Texto sem alterações." : "Texto editado."
     }
 }

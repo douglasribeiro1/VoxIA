@@ -41,10 +41,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.showNotification(title: "Texto colado sem a correção da IA",
                                    text: "Foi usado o texto da transcrição, sem revisão nem formatação. Motivo: \(reason).")
         }
+        hud.levelProvider = { [weak self] in
+            guard let r = self?.audioRecorder else { return (0, false) }
+            return (r.currentRms, r.recentlyClipped)
+        }
         RetryService.reviewHandler = { raw, finalText in
-            let marks = await ReviewAnalysisService.analyze(raw: raw, finalText: finalText)
-            if SettingsService.current.reviewOnlyWhenDoubts && marks.isEmpty { return finalText }
-            return await MainActor.run { ReviewWindowController.run(text: finalText, marks: marks) }
+            // Sem marcação automática de erros (era imprecisa): a janela mostra o texto para revisar.
+            // O Mac ainda não recebe os trechos que o Whisper pode ter pulado, então "só quando houver
+            // dúvidas" nunca abre a janela aqui.
+            if SettingsService.current.reviewOnlyWhenDoubts { return finalText }
+            return await MainActor.run { ReviewWindowController.run(text: finalText, whisperText: raw) }
         }
         RetryService.start()
         requestPermissions()

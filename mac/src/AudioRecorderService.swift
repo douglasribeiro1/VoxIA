@@ -15,6 +15,15 @@ public final class AudioRecorderService {
     public private(set) var isRecording = false
     /// Nível do microfone de 0 a 1 (para o indicador na tela).
     public private(set) var currentLevel: Float = 0
+    /// Volume bruto (RMS) do último bloco, para o medidor de qualidade da captação.
+    public private(set) var currentRms: Float = 0
+    private var lastClipAt: Date?
+
+    /// Verdadeiro se o áudio saturou nos últimos 1,5 s.
+    public var recentlyClipped: Bool {
+        guard let t = lastClipAt else { return false }
+        return Date().timeIntervalSince(t) < 1.5
+    }
 
     public var recordingDuration: TimeInterval {
         return isRecording ? Date().timeIntervalSince(recordingStartTime) : 0
@@ -87,7 +96,11 @@ public final class AudioRecorderService {
 
         let rms = (sumSquares / Double(n)).squareRoot()
         currentLevel = Float(min(1, max(0, (rms - 150) / 4500)))
-        if clipped >= 3 { MicrophoneLevelService.reportClipping() }
+        currentRms = Float(rms)
+        if clipped >= 3 {
+            MicrophoneLevelService.reportClipping()
+            lastClipAt = Date()
+        }
     }
 
     /// Quantas amostras já foram gravadas.
@@ -112,6 +125,8 @@ public final class AudioRecorderService {
         engine.stop()
         isRecording = false
         currentLevel = 0
+        currentRms = 0
+        lastClipAt = nil
         lock.lock()
         let all = samples
         samples = []
