@@ -460,9 +460,11 @@ namespace VoxIA
         /// <summary>Revisão de alta precisão: analisa os trechos duvidosos e abre a janela grande.</summary>
         private async System.Threading.Tasks.Task<string> ReviewDictationAsync(string rawText, string finalText, System.Collections.Generic.List<string> suspects)
         {
-            var marks = await ReviewAnalysisService.AnalyzeAsync(rawText, finalText);
-            if (SettingsService.Current.ReviewOnlyWhenDoubts && marks.Count == 0 && (suspects == null || suspects.Count == 0))
+            // A marcação automática de erros (ReviewAnalysisService) foi desligada: era imprecisa.
+            var marks = new System.Collections.Generic.List<ReviewMark>();
+            if (SettingsService.Current.ReviewOnlyWhenDoubts && (suspects == null || suspects.Count == 0))
                 return finalText;
+            await System.Threading.Tasks.Task.Yield();
 
             _hud.Hide();
             using (var form = new ReviewForm(finalText, marks, suspects))
