@@ -49,6 +49,77 @@ namespace VoxIA.Services
             public string Issue;
         }
 
+        /// <summary>
+        /// Revisão extra pedida pelo botão "Revisar com IA" da janela de revisão: a IA reescreve com mais
+        /// liberdade (corrige palavras mal entendidas, melhora a redação, segue as instruções do perfil),
+        /// sem inventar informação. Devolve null se falhar.
+        /// </summary>
+        public static async Task<string> ReviseTextAsync(string currentText, string whisperText)
+        {
+            if (string.IsNullOrWhiteSpace(currentText)) return null;
+            string apiKey = SecureCredentialService.GetApiKey();
+            if (string.IsNullOrEmpty(apiKey)) return null;
+
+            string system =
+                "Você é um revisor de textos em português do Brasil. Recebe um texto que veio de um ditado por voz " +
+                "e já foi formatado, mas pode ter palavras mal reconhecidas, frases confusas ou redação ruim.\n" +
+                "Faça uma revisão mais profunda: corrija palavras que claramente foram mal entendidas pelo reconhecimento " +
+                "de voz (use o contexto e a transcrição original como pista), deixe as frases claras e bem escritas, " +
+                "ajuste concordância, pontuação e coesão, e garanta que o texto segue as instruções do usuário abaixo.\n" +
+                "Regras: não invente informações, não tire informações, mantenha TODOS os números, doses, datas e nomes " +
+                "exatamente como estão (a não ser que sejam um erro óbvio de reconhecimento), mantenha o idioma e a formatação " +
+                "pedida. Responda SOMENTE com o texto revisado, sem comentários nem aspas.\n\n" +
+                "INSTRUÇÕES DO USUÁRIO:\n" + SettingsService.GetActivePromptText();
+            string user = "TEXTO PARA REVISAR:\n" + currentText +
+                (string.IsNullOrWhiteSpace(whisperText) ? "" : "\n\nTRANSCRIÇÃO ORIGINAL DO RECONHECIMENTO DE VOZ (só como pista):\n" + whisperText);
+
+            try
+            {
+                using (var httpClient = new HttpClient())
+                {
+                    httpClient.Timeout = TimeSpan.FromSeconds(90);
+                    httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+                    var payload = new Dictionary<string, object>
+                    {
+                        { "model", "openai/gpt-oss-120b" },
+                        { "temperature", 0.3 },
+                        { "max_tokens", Math.Max(2048, Math.Min(10000, currentText.Length + 2000)) },
+                        { "reasoning_effort", "medium" },
+                        { "messages", new object[]
+                            {
+                                new { role = "system", content = system },
+                                new { role = "user", content = user }
+                            }
+                        }
+                    };
+                    var serializer = new JavaScriptSerializer();
+                    serializer.MaxJsonLength = int.MaxValue;
+                    var content = new StringContent(serializer.Serialize(payload), Encoding.UTF8, "application/json");
+                    HttpResponseMessage response = await httpClient.PostAsync(GroqChatEndpoint, content);
+                    string body = await response.Content.ReadAsStringAsync();
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        Logger.LogWarning("AI revision: HTTP " + (int)response.StatusCode + ": " + body);
+                        return null;
+                    }
+                    var dict = serializer.Deserialize<Dictionary<string, object>>(body);
+                    var choices = (dict != null && dict.ContainsKey("choices")) ? dict["choices"] as System.Collections.ArrayList : null;
+                    var first = (choices != null && choices.Count > 0) ? choices[0] as Dictionary<string, object> : null;
+                    if (first != null && first.ContainsKey("finish_reason") && first["finish_reason"] != null && first["finish_reason"].ToString() == "length")
+                        return null;
+                    var msg = (first != null && first.ContainsKey("message")) ? first["message"] as Dictionary<string, object> : null;
+                    string revised = (msg != null && msg.ContainsKey("content") && msg["content"] != null) ? msg["content"].ToString() : "";
+                    revised = Regex.Replace(revised, @"<think>[\s\S]*?</think>", "").Trim();
+                    return revised.Length == 0 ? null : revised;
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning("AI revision failed: " + ex.Message);
+                return null;
+            }
+        }
+
         public static async Task<string> CorrectTextAsync(string rawText, string modelOverride, string contextText)
         {
             LastIssue = null;

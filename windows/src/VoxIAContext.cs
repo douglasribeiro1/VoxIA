@@ -467,7 +467,7 @@ namespace VoxIA
             await System.Threading.Tasks.Task.Yield();
 
             _hud.Hide();
-            using (var form = new ReviewForm(finalText, marks, suspects))
+            using (var form = new ReviewForm(finalText, marks, suspects, rawText))
             {
                 return form.ShowDialog() == DialogResult.OK ? form.FinalText : null;
             }
