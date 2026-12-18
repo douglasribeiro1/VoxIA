@@ -627,7 +627,7 @@ namespace VoxIA.UI
 
             Panel cardReview = BeginCard(leftX, leftY, ColumnWidth, "Revisão de alta precisão");
             _chkHighPrecision = CreateToggleRow(cardReview, "Abrir janela de revisão antes de inserir", 40);
-            _chkReviewOnlyDoubts = CreateToggleRow(cardReview, "Só abrir quando houver trechos duvidosos", 84);
+            _chkReviewOnlyDoubts = CreateToggleRow(cardReview, "Só abrir quando o Whisper pode ter pulado fala", 84);
             AddHelp(cardReview, ColumnWidth,
                 "Depois da correção, abre uma janela com o texto em letra grande e realça o que conferir:\n" +
                 "amarelo = a IA mudou o que o Whisper ouviu; vermelho = a IA desconfia (termo desconhecido ou sem sentido).\n\n" +
